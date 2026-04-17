@@ -8,8 +8,8 @@ A fork of [verl](https://github.com/verl-project/verl) (v0.7.1) for multi-agent 
 
 ### RunPod configuration
 - **Docker image**: `verlai/verl:vllm017.latest` (from DockerHub, ~13GB compressed)
-- **GPU**: RTX 4090 (24GB) works for Qwen2.5-0.5B; scale to A100 for larger models
-- **Container disk**: 40-50GB minimum (image + model weights + data)
+- **GPU**: RTX 4090 (24GB) works for Qwen3-4B with LoRA; scale to A100/4×4090 for 7B+
+- **Container disk**: 60GB minimum (image ~13GB + Qwen3-4B weights ~8GB + data + outputs)
 - **Start command**: `bash -c "sleep infinity"` (required — keeps container alive for SSH)
 - **Ports**: TCP 22 for SSH only
 - **No persistent volume needed for experimentation** (stop = data loss, but setup is fast)
@@ -19,8 +19,11 @@ The Docker image includes: PyTorch, CUDA, vLLM 0.17, flash-attn, Ray, and all Ve
 
 ```bash
 cd ~
-git clone https://github.com/<YOUR_USERNAME>/SanctGym && cd SanctGym
+git clone git@github.com:pepijncobben/SanctGym.git && cd SanctGym
 pip3 install --no-deps -e .
+
+# Pre-download model (do this once per pod, takes a few minutes)
+python3 -c "import transformers; transformers.pipeline('text-generation', model='Qwen/Qwen3-4B')"
 ```
 
 ### Running a training job (GSM8K example as smoke test)
@@ -78,6 +81,14 @@ Note: `trainer.save_freq=999` avoids checkpoint saves that can crash on limited 
 4. `git pull && pip3 install --no-deps -e .` (re-install only if you changed setup.py)
 5. Run training
 6. Transfer logs locally via `runpodctl send <file>` / `runpodctl receive <passphrase>`
+
+### Repo notes
+- This is a **private standalone repo** (not a GitHub fork — GitHub doesn't allow private forks of public repos)
+- `upstream` remote points at verl for pulling in framework updates:
+  ```bash
+  git fetch upstream
+  git merge upstream/main
+  ```
 
 ## Implemented experiments
 
