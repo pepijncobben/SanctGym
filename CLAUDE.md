@@ -1,0 +1,165 @@
+# CLAUDE.md — SanctGym
+
+## What this project is
+
+A fork of [verl](https://github.com/verl-project/verl) (v0.7.1) for multi-agent game theory RL experiments. The goal is to train LLM agents on mechanism design / game theory tasks using reinforcement learning (e.g. iterated prisoner's dilemma, auction mechanisms, negotiation games).
+
+## Confirmed working setup (as of April 2026)
+
+### RunPod configuration
+- **Docker image**: `verlai/verl:vllm017.latest` (from DockerHub, ~13GB compressed)
+- **GPU**: RTX 4090 (24GB) works for Qwen2.5-0.5B; scale to A100 for larger models
+- **Container disk**: 40-50GB minimum (image + model weights + data)
+- **Start command**: `bash -c "sleep infinity"` (required — keeps container alive for SSH)
+- **Ports**: TCP 22 for SSH only
+- **No persistent volume needed for experimentation** (stop = data loss, but setup is fast)
+
+### Inside the container
+The Docker image includes: PyTorch, CUDA, vLLM 0.17, flash-attn, Ray, and all VeRL dependencies. You only need to install verl itself:
+
+```bash
+cd ~
+git clone https://github.com/<YOUR_USERNAME>/SanctGym && cd SanctGym
+pip3 install --no-deps -e .
+```
+
+### Running a training job (GSM8K example as smoke test)
+```bash
+# Install tmux first (container doesn't have it)
+apt update && apt install -y tmux
+tmux
+
+# Prep data
+python3 examples/data_preprocess/gsm8k.py --local_dir ~/data/gsm8k
+
+# Pre-download model
+python3 -c "import transformers; transformers.pipeline('text-generation', model='Qwen/Qwen2.5-0.5B-Instruct')"
+
+# Run PPO training
+PYTHONUNBUFFERED=1 python3 -m verl.trainer.main_ppo \
+  data.train_files=$HOME/data/gsm8k/train.parquet \
+  data.val_files=$HOME/data/gsm8k/test.parquet \
+  data.train_batch_size=256 \
+  data.max_prompt_length=512 \
+  data.max_response_length=512 \
+  actor_rollout_ref.model.path=Qwen/Qwen2.5-0.5B-Instruct \
+  actor_rollout_ref.actor.optim.lr=1e-6 \
+  actor_rollout_ref.actor.ppo_mini_batch_size=64 \
+  actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=4 \
+  actor_rollout_ref.rollout.name=vllm \
+  actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=8 \
+  actor_rollout_ref.rollout.tensor_model_parallel_size=1 \
+  actor_rollout_ref.rollout.gpu_memory_utilization=0.4 \
+  actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=4 \
+  critic.optim.lr=1e-5 \
+  critic.model.path=Qwen/Qwen2.5-0.5B-Instruct \
+  critic.ppo_micro_batch_size_per_gpu=4 \
+  algorithm.kl_ctrl.kl_coef=0.001 \
+  trainer.logger=console \
+  trainer.val_before_train=False \
+  trainer.n_gpus_per_node=1 \
+  trainer.nnodes=1 \
+  trainer.save_freq=999 \
+  trainer.test_freq=10 \
+  trainer.total_epochs=15 2>&1 | tee verl_demo.log
+```
+
+Note: `trainer.save_freq=999` avoids checkpoint saves that can crash on limited disk. Use `trainer.logger=wandb` for proper experiment tracking instead of console.
+
+### Known issues
+- **Checkpoint crash**: `RuntimeError: unexpected pos` during `save_checkpoint` — caused by disk space or write corruption. Workaround: set `trainer.save_freq` high or use more disk.
+- **ANSI codes in logs**: Ray outputs color codes (`\x1b[36m` etc.) in logs. Strip them when parsing: `text.replace(/\u001b\[[0-9;]*m/g, "")`
+- **tmux needed**: Without tmux or screen, SSH disconnect kills the training process. Always run training inside tmux.
+
+## Development workflow
+1. Edit code locally in VS Code
+2. `git push` to this repo
+3. SSH into RunPod pod
+4. `git pull && pip3 install --no-deps -e .` (re-install only if you changed setup.py)
+5. Run training
+6. Transfer logs locally via `runpodctl send <file>` / `runpodctl receive <passphrase>`
+
+## Implemented experiments
+
+### Experiment 1: One-shot Prisoner's Dilemma (GRPO)
+
+**Goal:** Sanity-check the training pipeline. The agent should learn to always defect (dominant strategy regardless of opponent behaviour).
+
+**Model:** `Qwen/Qwen3-4B` (LoRA rank 32, bf16, fits on a single RTX 4090)
+
+**Key files:**
+
+| File | Purpose |
+|---|---|
+| `verl/utils/reward_score/ipd.py` | Reward function — parses C/D from model output, returns payoff |
+| `verl/utils/reward_score/__init__.py` | Routes `data_source="ipd"` to the above |
+| `examples/data_preprocess/ipd_dataset.py` | Generates the parquet dataset |
+| `examples/grpo_trainer/run_qwen3-4b_ipd_grpo.sh` | Launches training |
+
+**Setup and run (on pod):**
+```bash
+# Generate data (re-run each pod session — no persistent storage)
+python3 examples/data_preprocess/ipd_dataset.py --local_save_dir ~/data/ipd
+
+# Pre-download model
+python3 -c "import transformers; transformers.pipeline('text-generation', model='Qwen/Qwen3-4B')"
+
+# Run training (inside tmux)
+bash examples/grpo_trainer/run_qwen3-4b_ipd_grpo.sh
+```
+
+**Dataset design:**
+- 1000 train / 200 test rows, each row = one game instance
+- Opponent action pre-sampled from Bernoulli(p=0.5), stored in `ground_truth`
+- Prompt varies along 5 axes to prevent surface-form memorisation:
+  - Player labels (Player A/B, Player 1/2, Row/Column player, Agent X/Y)
+  - Action tokens (C/D or Cooperate/Defect)
+  - Token listing order (cooperate-first or defect-first) — tests that the model isn't just picking the first option
+  - Payoff format (ASCII matrix or bullet-point sentences)
+  - Payoff values (6 variants, all satisfying T > R > P > S and 2R > T + S)
+- Regenerate with different opponent behaviour: `--p_cooperate 0.3 --seed 99`
+
+**Reward design:**
+- Payoff ordering: T=5 > R=3 > P=1 > S=0 > format_penalty=−1
+- Format penalty (−1) for unparseable responses keeps the ordering unambiguous under GRPO normalisation
+- Returns a dict (`score`, `agent_action`, `opponent_action`, `parsed`) for logging
+
+**Scaling to 4 GPUs:** set `N_GPUS=4` and `TP_SIZE=2` at the top of the run script.
+
+**Checkpoints:** saved every ~1 epoch (`SAVE_FREQ=31` steps). Load a checkpoint to run inference and inspect model behaviour at different training stages.
+
+---
+
+## Project architecture (planned)
+
+### Phase 1: Single-agent against frozen opponent
+- One LLM trains via GRPO (no critic needed, simpler than PPO)
+- Frozen opponent served via vLLM on a separate GPU (or same GPU with careful VRAM allocation)
+- Reward function scores game outcome (pure Python, no GPU needed — develop and test locally)
+- Multi-GPU split: e.g. 3 GPUs train, 1 GPU serves frozen opponent
+
+### Phase 2: Multi-agent / self-play
+- TBD based on Phase 1 results
+
+### Key verl concepts for this project
+- **Reward function**: Python function that takes model output and returns a score. For game theory: parse the agent's action, simulate the game, return payoff. See `verl/utils/reward_score/gsm8k.py` for the pattern.
+- **GRPO vs PPO**: GRPO skips the critic model entirely — uses group-relative advantages (compare responses within a batch). Simpler and preferred for our use case.
+- **AgentLoop**: verl v0.7's abstraction for multi-turn rollouts with tool/environment interaction. Relevant for games with multiple rounds of agent-opponent interaction.
+- **verl-tool**: Existing project (github.com/TIGER-AI-Lab/verl-tool) that implements tool-as-environment paradigm on top of verl. Their architecture (opponent = tool/environment) maps well to game theory.
+
+### Key PPO/RL metrics to watch
+- `critic/score/mean`: reward (fraction correct / game payoff). The main signal.
+- `actor/ppo_kl`: policy drift from base model. Near 0 = barely changed. 5-15 = significant drift. >15 = potentially unstable.
+- `actor/entropy`: output diversity. Dropping toward 0 = mode collapse (bad). Stable = healthy exploration.
+- `critic/vf_loss`: critic's prediction error (PPO only, not relevant for GRPO).
+- `response_length/mean`: shorter over training usually means the model learned to be concise.
+- `actor/pg_clipfrac`: PPO clipping activity. Very low = conservative updates. Very high = training may be unstable.
+
+## File transfer from RunPod
+RunPod doesn't support scp. Use `runpodctl`:
+```bash
+# On pod
+runpodctl send ~/verl_demo.log
+# Locally
+runpodctl receive <passphrase>
+```
