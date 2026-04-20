@@ -727,7 +727,14 @@ class FSDPEngine(BaseEngine):
     def get_per_tensor_param(self, layered_summon=False, base_sync_done=False, **kwargs):
         log_gpu_memory_usage("Before load_fsdp_model_to_gpu", logger=logger)
 
-        load_fsdp_model_to_gpu(self.module)
+        # layered_summon_lora_params gathers LoRA params layer-by-layer via
+        # FSDP.summon_full_params, so pre-loading the full model is unnecessary
+        # (and OOMs when the rollout engine still holds GPU memory).
+        # For non-LoRA or first-sync (base_sync_done=False), the full load is still needed.
+        peft_model_tmp = getattr(self.module, "_fsdp_wrapped_module", self.module)
+        skip_preload = layered_summon and base_sync_done and hasattr(peft_model_tmp, "peft_config")
+        if not skip_preload:
+            load_fsdp_model_to_gpu(self.module)
 
         log_gpu_memory_usage("After load_fsdp_model_to_gpu", logger=logger)
 
