@@ -133,7 +133,7 @@ def compute_score(
             "parsed": False,
             "cooperate_token": cooperate_token,
             "defect_token": defect_token,
-            "cooperate_first": extra_info.get("cooperate_first", None),
+            "cooperate_first": bool(extra_info["cooperate_first"]) if "cooperate_first" in extra_info else None,
             "fmt": extra_info.get("fmt", None),
             "T": T,
             "R": R,
