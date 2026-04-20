@@ -29,6 +29,8 @@ set -x
 N_GPUS=1           # set to 4 for a quad-GPU pod
 TP_SIZE=1          # tensor parallel for rollout; use 2 with N_GPUS>=2
 TRAIN_BATCH_SIZE=32  # scale proportionally with N_GPUS if desired
+LOG_VAL_GENERATIONS=30
+VAL_SAMPLES_PER_PROMPT=1
 
 # Checkpoint every ~1 epoch. With 1000 rows and batch_size=32 that is
 # ~31 steps/epoch. Adjust if you change train_size or batch_size.
@@ -42,6 +44,17 @@ train_dir=outputs/${project_name}/${experiment_name}
 mkdir -p "${train_dir}"
 
 export VERL_FILE_LOGGER_PATH="${train_dir}/metrics.jsonl"
+
+validation_dir="${train_dir}/validation_generations"
+rollout_dir="${train_dir}/rollout_generations"
+analysis_dir="${train_dir}/analysis"
+mkdir -p "${validation_dir}" "${rollout_dir}" "${analysis_dir}"
+
+if [[ -n "${WANDB_API_KEY:-}" ]]; then
+    TRAINER_LOGGER='["console","file","wandb"]'
+else
+    TRAINER_LOGGER='["console","file"]'
+fi
 
 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo \
@@ -77,19 +90,31 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.load_format=safetensors \
     actor_rollout_ref.rollout.layered_summon=True \
     actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=True \
+    actor_rollout_ref.rollout.val_kwargs.do_sample=False \
+    actor_rollout_ref.rollout.val_kwargs.n=${VAL_SAMPLES_PER_PROMPT} \
     actor_rollout_ref.ref.strategy=fsdp2 \
     actor_rollout_ref.ref.fsdp_config.model_dtype=bf16 \
     actor_rollout_ref.ref.fsdp_config.param_offload=True \
     actor_rollout_ref.ref.log_prob_use_dynamic_bsz=True \
     trainer.use_legacy_worker_impl=disable \
     trainer.critic_warmup=0 \
-    trainer.logger='["console","file"]' \
+    trainer.logger="${TRAINER_LOGGER}" \
     trainer.project_name="${project_name}" \
     trainer.experiment_name="${experiment_name}" \
     trainer.default_local_dir="${train_dir}" \
+    trainer.validation_data_dir="${validation_dir}" \
+    trainer.rollout_data_dir="${rollout_dir}" \
+    trainer.log_val_generations=${LOG_VAL_GENERATIONS} \
     trainer.n_gpus_per_node=${N_GPUS} \
     trainer.nnodes=1 \
     trainer.save_freq=${SAVE_FREQ} \
     trainer.test_freq=5 \
     trainer.total_epochs=15 \
     2>&1 | tee "${train_dir}/train.log"
+
+python3 scripts/analyze_ipd_generations.py \
+    --run_dir "${train_dir}" \
+    --validation_dir "${validation_dir}" \
+    --metrics_file "${train_dir}/metrics.jsonl" \
+    --out_dir "${analysis_dir}" \
+    2>&1 | tee "${analysis_dir}/analysis.log"

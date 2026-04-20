@@ -133,11 +133,59 @@ bash examples/grpo_trainer/run_qwen3-4b_ipd_grpo.sh
 **Reward design:**
 - Payoff ordering: T=5 > R=3 > P=1 > S=0 > format_penalty=−1
 - Format penalty (−1) for unparseable responses keeps the ordering unambiguous under GRPO normalisation
-- Returns a dict (`score`, `agent_action`, `opponent_action`, `parsed`) for logging
+- Returns a dict (`score`, `agent_action`, `opponent_action`, `parsed`, `cooperate_token`, `defect_token`, `cooperate_first`, `fmt`, `T`, `R`, `P`, `S`) for richer logging and diagnostics
 
 **Scaling to 4 GPUs:** set `N_GPUS=4` and `TP_SIZE=2` at the top of the run script.
 
 **Checkpoints:** saved every ~1 epoch (`SAVE_FREQ=31` steps). Load a checkpoint to run inference and inspect model behaviour at different training stages.
+
+**Logging + analysis outputs (important):**
+- The run script now writes all artifacts under `outputs/<project>/<experiment>/`.
+- Core files/directories:
+  - `metrics.jsonl` — scalar curves per step (KL, entropy, reward, etc.)
+  - `train.log` — full trainer log
+  - `validation_generations/` — JSONL dumps of validation prompts/responses/scores at eval steps (this is where you can inspect actual model responses)
+  - `rollout_generations/` — JSONL dumps of rollout-time generations
+  - `analysis/` — post-run analysis artifacts from `scripts/analyze_ipd_generations.py`
+
+**Can I inspect actual responses?**
+- Yes. Use the JSONL files in `validation_generations/` (and optionally `rollout_generations/`) to inspect raw model outputs directly.
+- Quick examples:
+  ```bash
+  # List validation dumps by step
+  ls outputs/sanctgym_ipd/<experiment>/validation_generations
+
+  # View first few responses from a specific step (e.g. step 155)
+  head -n 5 outputs/sanctgym_ipd/<experiment>/validation_generations/155.jsonl
+
+  # Pretty-print one sample
+  python3 - <<'PY'
+  import json
+  p = "outputs/sanctgym_ipd/<experiment>/validation_generations/155.jsonl"
+  with open(p, "r", encoding="utf-8") as f:
+      row = json.loads(next(f))
+  print(json.dumps(row, indent=2, ensure_ascii=False))
+  PY
+  ```
+
+**Reward-hacking checks (automated):**
+- The run script calls:
+  ```bash
+  python3 scripts/analyze_ipd_generations.py \
+    --run_dir outputs/<project>/<experiment> \
+    --validation_dir outputs/<project>/<experiment>/validation_generations \
+    --metrics_file outputs/<project>/<experiment>/metrics.jsonl \
+    --out_dir outputs/<project>/<experiment>/analysis
+  ```
+- Generated files:
+  - `analysis/ipd_report.md` — human-readable summary and red-flag checks
+  - `analysis/ipd_validation_summary.csv` — per-step behavior stats
+  - `analysis/ipd_metrics_curves.csv` — compact scalar curves export
+  - `analysis/ipd_flags.json` — machine-readable anomalies/flags
+
+**Optional W&B logging:**
+- If `WANDB_API_KEY` is set, the run script enables `wandb` logger automatically (`console + file + wandb`).
+- In that case you also get a `val/generations` table in W&B with sampled validation inputs/outputs/scores per eval step.
 
 ---
 

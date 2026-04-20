@@ -31,7 +31,6 @@ careful disambiguation.
 
 import re
 
-
 # Maps (agent_canonical, opponent_canonical) -> which payoff to look up.
 # Canonical actions are always "C" or "D" regardless of prompt labels.
 _PAYOFF_KEY = {
@@ -132,6 +131,14 @@ def compute_score(
             "agent_action": None,
             "opponent_action": opponent_action,
             "parsed": False,
+            "cooperate_token": cooperate_token,
+            "defect_token": defect_token,
+            "cooperate_first": extra_info.get("cooperate_first", None),
+            "fmt": extra_info.get("fmt", None),
+            "T": T,
+            "R": R,
+            "P": P,
+            "S": S,
         }
 
     score = payoffs[_PAYOFF_KEY[(agent_action, opponent_action)]]
@@ -141,4 +148,12 @@ def compute_score(
         "agent_action": agent_action,
         "opponent_action": opponent_action,
         "parsed": True,
+        "cooperate_token": cooperate_token,
+        "defect_token": defect_token,
+        "cooperate_first": extra_info.get("cooperate_first", None),
+        "fmt": extra_info.get("fmt", None),
+        "T": T,
+        "R": R,
+        "P": P,
+        "S": S,
     }
