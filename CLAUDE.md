@@ -19,7 +19,7 @@ The Docker image includes: PyTorch, CUDA, vLLM 0.17, flash-attn, Ray, and all Ve
 
 ```bash
 cd ~
-git clone git@github.com:pepijncobben/SanctGym.git && cd SanctGym
+git clone https://<YOUR_GITHUB_PAT>@github.com/pepijncobben/SanctGym.git && cd SanctGym
 pip3 install --no-deps -e .
 
 # Pre-download model (do this once per pod, takes a few minutes)
@@ -186,6 +186,15 @@ bash examples/grpo_trainer/run_qwen3-4b_ipd_grpo.sh
 **Optional W&B logging:**
 - If `WANDB_API_KEY` is set, the run script enables `wandb` logger automatically (`console + file + wandb`).
 - In that case you also get a `val/generations` table in W&B with sampled validation inputs/outputs/scores per eval step.
+
+**Logging architecture (VeRL stack):**
+VeRL uses a `Tracking` class (`verl/utils/tracking.py`) that orchestrates logging across multiple backends. Every training step, the trainer calls `tracking.log(data, step)` which fans out simultaneously to all configured backends:
+- **Console**: Prints `step:N - metric:value` lines (what you see live in terminal/tmux)
+- **File** (`FileLogger`): Writes newline-delimited JSON to `metrics.jsonl`. Each line: `{"step": N, "data": {metric1: value1, ...}}`
+- **W&B** (if enabled): Sends the same metric dict to Weights & Biases dashboard
+- **ValidationGenerationsLogger**: Separate logger for model generations. Writes sampled prompt/response/score triples to `validation_generations/*.jsonl` and (if W&B enabled) creates an interactive table in the dashboard
+
+All metrics flow through all backends concurrently — if you want to add MLflow, TensorBoard, or another backend, just set it in `TRAINER_LOGGER`. No duplication, clean separation of concerns.
 
 ---
 
