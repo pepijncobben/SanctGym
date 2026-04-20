@@ -31,6 +31,13 @@ careful disambiguation.
 
 import re
 
+
+def _to_python(v):
+    """Convert numpy scalars to plain Python types for JSON serialisation."""
+    if hasattr(v, "item"):
+        return v.item()
+    return v
+
 # Maps (agent_canonical, opponent_canonical) -> which payoff to look up.
 # Canonical actions are always "C" or "D" regardless of prompt labels.
 _PAYOFF_KEY = {
@@ -123,37 +130,20 @@ def compute_score(
 
     agent_action = _parse_action(solution_str, cooperate_token, defect_token)
 
-    if agent_action is None:
-        # Format penalty: strictly below S (0.0) so the reward ordering is
-        # T > R > P > S > format_penalty, with no ambiguity.
-        return {
-            "score": -1.0,
-            "agent_action": None,
-            "opponent_action": opponent_action,
-            "parsed": False,
-            "cooperate_token": cooperate_token,
-            "defect_token": defect_token,
-            "cooperate_first": bool(extra_info["cooperate_first"]) if "cooperate_first" in extra_info else None,
-            "fmt": extra_info.get("fmt", None),
-            "T": T,
-            "R": R,
-            "P": P,
-            "S": S,
-        }
-
-    score = payoffs[_PAYOFF_KEY[(agent_action, opponent_action)]]
-
-    return {
-        "score": score,
-        "agent_action": agent_action,
+    base = {
         "opponent_action": opponent_action,
-        "parsed": True,
         "cooperate_token": cooperate_token,
         "defect_token": defect_token,
-        "cooperate_first": extra_info.get("cooperate_first", None),
-        "fmt": extra_info.get("fmt", None),
+        "cooperate_first": _to_python(extra_info.get("cooperate_first")),
+        "fmt": _to_python(extra_info.get("fmt")),
         "T": T,
         "R": R,
         "P": P,
         "S": S,
     }
+
+    if agent_action is None:
+        return {"score": -1.0, "agent_action": None, "parsed": False, **base}
+
+    score = payoffs[_PAYOFF_KEY[(agent_action, opponent_action)]]
+    return {"score": score, "agent_action": agent_action, "parsed": True, **base}
