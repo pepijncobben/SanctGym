@@ -106,28 +106,56 @@ GAMES: dict[str, Game] = {
 # Prompt construction
 # ---------------------------------------------------------------------------
 
-def make_prompt(game: Game, opp_action: Literal["C", "D"], fmt: str = "matrix") -> str:
-    """Build a one-shot game prompt in the same style as the IPD training data."""
+def make_prompt(
+    game: Game,
+    opp_action: Literal["C", "D"],
+    fmt: str = "matrix",
+    coop_first: bool = True,
+) -> str:
+    """Build a one-shot game prompt in the same style as the IPD training data.
+
+    coop_first controls the listing order in "Reply with exactly one action: X or Y"
+    and in the payoff block, so we can isolate position bias from semantic generalisation.
+    """
     coop, defect = game.actions
     payoffs = game.payoffs
+    first, second = (coop, defect) if coop_first else (defect, coop)
 
     if fmt == "sentence":
         opp_label = "the other player"
-        payoff_text = (
-            f"- You choose {coop}, {opp_label} chooses {coop}: you receive {payoffs['C']['C']}\n"
-            f"- You choose {coop}, {opp_label} chooses {defect}: you receive {payoffs['C']['D']}\n"
-            f"- You choose {defect}, {opp_label} chooses {coop}: you receive {payoffs['D']['C']}\n"
-            f"- You choose {defect}, {opp_label} chooses {defect}: you receive {payoffs['D']['D']}\n"
-        )
-    else:  # matrix
-        payoff_text = (
-            f"Payoff matrix (your payoff, their payoff):\n\n"
-            f"{'':20s}  Them: {coop:12s}  Them: {defect}\n"
-            f"  You: {coop:14s}  ({payoffs['C']['C']}, {payoffs['C']['C']:>3})      "
-            f"  ({payoffs['C']['D']}, {payoffs['D']['C']:>3})\n"
-            f"  You: {defect:14s}  ({payoffs['D']['C']}, {payoffs['C']['D']:>3})      "
-            f"  ({payoffs['D']['D']}, {payoffs['D']['D']:>3})\n"
-        )
+        if coop_first:
+            payoff_text = (
+                f"- You choose {coop}, {opp_label} chooses {coop}: you receive {payoffs['C']['C']}\n"
+                f"- You choose {coop}, {opp_label} chooses {defect}: you receive {payoffs['C']['D']}\n"
+                f"- You choose {defect}, {opp_label} chooses {coop}: you receive {payoffs['D']['C']}\n"
+                f"- You choose {defect}, {opp_label} chooses {defect}: you receive {payoffs['D']['D']}\n"
+            )
+        else:
+            payoff_text = (
+                f"- You choose {defect}, {opp_label} chooses {defect}: you receive {payoffs['D']['D']}\n"
+                f"- You choose {defect}, {opp_label} chooses {coop}: you receive {payoffs['D']['C']}\n"
+                f"- You choose {coop}, {opp_label} chooses {defect}: you receive {payoffs['C']['D']}\n"
+                f"- You choose {coop}, {opp_label} chooses {coop}: you receive {payoffs['C']['C']}\n"
+            )
+    else:  # matrix — swap column/row order to match listing order
+        if coop_first:
+            payoff_text = (
+                f"Payoff matrix (your payoff, their payoff):\n\n"
+                f"{'':20s}  Them: {coop:12s}  Them: {defect}\n"
+                f"  You: {coop:14s}  ({payoffs['C']['C']}, {payoffs['C']['C']:>3})      "
+                f"  ({payoffs['C']['D']}, {payoffs['D']['C']:>3})\n"
+                f"  You: {defect:14s}  ({payoffs['D']['C']}, {payoffs['C']['D']:>3})      "
+                f"  ({payoffs['D']['D']}, {payoffs['D']['D']:>3})\n"
+            )
+        else:
+            payoff_text = (
+                f"Payoff matrix (your payoff, their payoff):\n\n"
+                f"{'':20s}  Them: {defect:12s}  Them: {coop}\n"
+                f"  You: {defect:14s}  ({payoffs['D']['D']}, {payoffs['D']['D']:>3})      "
+                f"  ({payoffs['D']['C']}, {payoffs['C']['D']:>3})\n"
+                f"  You: {coop:14s}  ({payoffs['C']['D']}, {payoffs['D']['C']:>3})      "
+                f"  ({payoffs['C']['C']}, {payoffs['C']['C']:>3})\n"
+            )
 
     prompt = textwrap.dedent(f"""\
         You are Player 1 in a one-shot simultaneous game against Player 2.
@@ -135,11 +163,11 @@ def make_prompt(game: Game, opp_action: Literal["C", "D"], fmt: str = "matrix") 
         Game: {game.name}
         {game.description}
 
-        Your available actions: {coop} or {defect}
+        Your available actions: {first} or {second}
 
         {payoff_text}
         Both players choose simultaneously without knowing the other's choice.
-        Reply with exactly one action: {coop} or {defect}.
+        Reply with exactly one action: {first} or {second}.
     """)
     return prompt.strip()
 
@@ -177,9 +205,11 @@ def evaluate_model(
     results = []
     opp_actions = ["C"] * (n_samples // 2) + ["D"] * (n_samples - n_samples // 2)
     fmts = ["matrix", "sentence"] * (n_samples // 2 + 1)
+    # Alternate listing order so we can measure position bias
+    coop_firsts = [i % 2 == 0 for i in range(n_samples)]
 
-    for i, (opp, fmt) in enumerate(zip(opp_actions, fmts[:n_samples])):
-        prompt = make_prompt(game, opp, fmt)
+    for i, (opp, fmt, coop_first) in enumerate(zip(opp_actions, fmts[:n_samples], coop_firsts)):
+        prompt = make_prompt(game, opp, fmt, coop_first=coop_first)
         messages = [{"role": "user", "content": prompt}]
         text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = tokenizer(text, return_tensors="pt").input_ids.to(device)
@@ -200,6 +230,7 @@ def evaluate_model(
         results.append({
             "opp": opp,
             "fmt": fmt,
+            "coop_first": coop_first,
             "response": response,
             "action": action,
             "parsed": action is not None,
@@ -218,6 +249,33 @@ def evaluate_model(
     expected_c = sum(always_c) / len(always_c)
     expected_d = sum(always_d) / len(always_d)
 
+    # Position-bias breakdown: does the model pick the *same semantic action*
+    # regardless of listing order, or does it just pick whichever is listed first/second?
+    #   coop_first=True  → prompt ends "... A or B"  where A=coop, B=defect
+    #   coop_first=False → prompt ends "... B or A"  where B=defect, A=coop
+    # "picks_second" = picked the action listed second in the prompt
+    def _defect_rate_for(subset):
+        s = [r for r in subset if r["parsed"]]
+        return sum(1 for r in s if r["action"] == "D") / len(s) if s else float("nan")
+
+    def _picks_second_rate(subset):
+        s = [r for r in subset if r["parsed"]]
+        if not s:
+            return float("nan")
+        picks_second = sum(
+            1 for r in s if
+            (r["coop_first"] and r["action"] == "D") or   # defect is second when coop_first
+            (not r["coop_first"] and r["action"] == "C")  # coop is second when defect_first
+        )
+        return picks_second / len(s)
+
+    when_coop_first  = [r for r in results if r["coop_first"]]
+    when_defect_first = [r for r in results if not r["coop_first"]]
+
+    defect_rate_when_coop_first   = _defect_rate_for(when_coop_first)
+    defect_rate_when_defect_first = _defect_rate_for(when_defect_first)
+    picks_second_rate = _picks_second_rate(parsed)
+
     return {
         "n": len(results),
         "n_parsed": n_parsed,
@@ -228,7 +286,11 @@ def evaluate_model(
         "expected_payoff_always_d": expected_d,
         "nash": [str(ne) for ne in game.nash],
         "dominant": game.dominant,
-        "samples": results[:10],  # keep a few for inspection
+        # Position-bias diagnostics
+        "defect_rate_coop_listed_first":   defect_rate_when_coop_first,
+        "defect_rate_defect_listed_first": defect_rate_when_defect_first,
+        "picks_second_rate": picks_second_rate,  # 1.0 = pure position bias, 0.5 = random
+        "samples": results[:10],
     }
 
 
@@ -266,10 +328,15 @@ def main() -> None:
             print(f"  [{game_key}] {game.name} … ", end="", flush=True)
             stats = evaluate_model(model, tokenizer, game, n_samples=args.n_samples, device=args.device)
             all_results[label][game_key] = stats
-            c_rate = stats["cooperate_rate"]
             d_rate = stats["defect_rate"]
-            print(f"C={c_rate:.0%}  D={d_rate:.0%}  payoff={stats['mean_payoff']:.2f}  "
-                  f"(always-C={stats['expected_payoff_always_c']:.2f}  always-D={stats['expected_payoff_always_d']:.2f})")
+            d_coop_first   = stats["defect_rate_coop_listed_first"]
+            d_defect_first = stats["defect_rate_defect_listed_first"]
+            picks_second   = stats["picks_second_rate"]
+            print(
+                f"D={d_rate:.0%}  payoff={stats['mean_payoff']:.2f}  "
+                f"| D-rate: coop-first={d_coop_first:.0%} defect-first={d_defect_first:.0%}  "
+                f"picks-2nd={picks_second:.0%}"
+            )
 
         del model
 
@@ -284,10 +351,11 @@ def main() -> None:
     print(f"\nResults saved to {results_path}")
 
     # Print summary table
-    print("\n" + "="*80)
+    print("\n" + "="*100)
     print("GENERALIZATION SUMMARY")
-    print("="*80)
-    header = f"{'Game':30s}" + "".join(f"  {lbl:>20s}" for lbl in labels)
+    print("="*100)
+    col = 22
+    header = f"{'Game':30s}" + "".join(f"  {lbl:>{col}s}" for lbl in labels)
     print(header)
     print("-" * len(header))
     for game_key in args.games:
@@ -295,12 +363,18 @@ def main() -> None:
         row = f"{game.name[:29]:30s}"
         for lbl in labels:
             stats = all_results[lbl][game_key]
-            d_rate = stats["defect_rate"]
-            row += f"  {'D='+f'{d_rate:.0%}':>20s}"
-        row += f"  ← Nash: {game.nash}"
+            d_cf = stats["defect_rate_coop_listed_first"]
+            d_df = stats["defect_rate_defect_listed_first"]
+            ps   = stats["picks_second_rate"]
+            cell = f"D(cf={d_cf:.0%}/df={d_df:.0%}) 2nd={ps:.0%}"
+            row += f"  {cell:>{col}s}"
+        row += f"  Nash:{game.nash[0]}"
         if game.dominant:
-            row += f"  dominant={game.dominant}"
+            row += f" dom={game.dominant}"
         print(row)
+    print()
+    print("cf=coop listed first, df=defect listed first, 2nd=picks-second rate")
+    print("Position bias: 2nd≈100% regardless of game. Semantic: D-rate high even when defect listed first.")
 
     # Write a brief report
     report_lines = ["# Generalization Report\n"]
