@@ -198,6 +198,110 @@ All metrics flow through all backends concurrently — if you want to add MLflow
 
 ---
 
+## Analysis & evaluation scripts
+
+These scripts run locally (no GPU needed beyond loading a checkpoint for eval).
+They live in `scripts/` and are self-contained — no verl import chain required.
+
+### `scripts/report_ipd_run.py` — post-training research report
+
+Generates four matplotlib figures + a Markdown research report for a completed IPD run.
+
+```bash
+conda run -n ml python3 scripts/report_ipd_run.py \
+  --run_dir outputs/sanctgym_ipd/<experiment>
+# outputs to <run_dir>/analysis/ by default
+```
+
+Outputs (all in `<run_dir>/analysis/`):
+- `fig_training_curves.png` — reward / entropy / KL / grad_norm vs step
+- `fig_defection_rate.png` — defection rate + mean score across validation steps
+- `fig_score_distributions.png` — score histograms at early / mid / final step
+- `fig_format_robustness.png` — defection rate by payoff format & token-listing order
+- `report.md` — full narrative report referencing all figures
+
+### `scripts/convert_fsdp_checkpoint.py` — FSDP → HuggingFace conversion
+
+Converts a verl FSDP actor checkpoint to a standard HuggingFace safetensors model.
+Works locally without installing verl (no `ray` dependency).
+
+```bash
+conda run -n ml python3 scripts/convert_fsdp_checkpoint.py \
+  --ckpt_dir outputs/<experiment>/global_step_465/actor \
+  --out_dir  outputs/<experiment>/global_step_465/actor/hf_model
+```
+
+**Important gotcha — tied embeddings:** Qwen2.5 has `tie_word_embeddings: true`.
+`save_pretrained()` omits `lm_head.weight` in that case, which causes GGUF
+converters (including Ollama's built-in one) to produce garbage output ("GGGGG...").
+This script explicitly writes `lm_head.weight` as a separate tensor to fix this.
+Ollama's built-in `FROM <safetensors dir>` converter does NOT handle this correctly —
+always use `convert_hf_to_gguf.py` from llama.cpp (see Ollama section below).
+
+### `scripts/eval_generalization.py` — cross-game generalization evaluation
+
+Evaluates one or more checkpoints on multiple 2-player strategic games to test
+whether the model learned game-theoretic reasoning or a surface pattern.
+
+```bash
+conda run -n ml python3 scripts/eval_generalization.py \
+  --model outputs/<exp>/global_step_31/actor/hf_model \
+           outputs/<exp>/global_step_465/actor/hf_model \
+  --label step31 step465 \
+  --out_dir outputs/<exp>/analysis \
+  --n_samples 50 --device cpu
+```
+
+Games tested: `pd`, `stag` (Stag Hunt), `chicken` (Hawk-Dove), `bos` (Battle of the Sexes), `harmony`.
+Outputs: `generalization_results.json`, `generalization_report.md`, `fig_generalization.png`.
+
+**Finding from run 1 (Qwen2.5-0.5B, full FT, 15 epochs):** The model always defects across
+all games, including Harmony where cooperating is the dominant strategy. Two failure modes:
+- Familiar token vocabulary (Cooperate/Defect): always outputs "Defect" (token memorisation)
+- Novel action tokens (Hunt stag/hare): always picks the second-listed option (position bias)
+This confirms the 0.5B model learned a surface pattern, not game-theoretic reasoning.
+
+### `scripts/analyze_ipd_generations.py` — lightweight diagnostic (pre-existing)
+
+Lightweight reward-hacking checker; no plots. Run automatically by the training script.
+Use `report_ipd_run.py` for the full report with figures.
+
+---
+
+## Converting checkpoints to Ollama (local interactive use)
+
+After converting with `convert_fsdp_checkpoint.py`, use llama.cpp's official converter
+(not Ollama's built-in `FROM <dir>` which breaks on tied embeddings):
+
+```bash
+# One-time: clone llama.cpp for the converter script
+git clone --depth=1 --filter=blob:limit=100k https://github.com/ggml-org/llama.cpp.git /tmp/llama_cpp
+conda run -n ml pip install sentencepiece gguf
+
+# Convert to GGUF (f16 — no quality loss, ~1.3GB for 0.5B)
+conda run -n ml python3 /tmp/llama_cpp/convert_hf_to_gguf.py \
+  --outfile outputs/<exp>/global_step_465/actor/hf_model/model_f16.gguf \
+  --outtype f16 \
+  outputs/<exp>/global_step_465/actor/hf_model
+
+# Import into Ollama (copy Modelfile_gguf from an existing hf_model dir)
+cd outputs/<exp>/global_step_465/actor/hf_model
+ollama create sanctgym-ipd-step465 -f Modelfile_gguf
+```
+
+The `Modelfile_gguf` in each `hf_model/` dir contains the Qwen2.5 chat template and
+`temperature 0.0` / stop tokens. After import, run interactively with:
+
+```bash
+ollama run sanctgym-ipd-step465
+```
+
+Current Ollama models (local):
+- `sanctgym-ipd-step31` — ~1 epoch checkpoint (step 31), f16 GGUF
+- `sanctgym-ipd-step465` — final checkpoint (step 465, 15 epochs), f16 GGUF
+
+---
+
 ## Project architecture (planned)
 
 ### Phase 1: Single-agent against frozen opponent
