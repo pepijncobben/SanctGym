@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a research report (figures + Markdown) for an IPD GRPO training run.
+"""Generate a research report (figures + Markdown) for an PD GRPO training run.
 
 Usage:
     python scripts/report_ipd_run.py --run_dir outputs/sanctgym_ipd/<experiment>
@@ -70,7 +70,7 @@ def load_metrics(metrics_file: Path) -> dict[str, list]:
             out[key].append(float(v) if v is not None and not math.isnan(float(v)) else float("nan"))
 
         # Validation reward emitted on a subset of steps
-        vr = data.get("val-core/ipd/reward/mean@1")
+        vr = data.get("val-core/pd/reward/mean@1")
         out["val_reward"].append(float(vr) if vr is not None else float("nan"))
 
     return dict(out)
@@ -162,7 +162,7 @@ def fig_training_curves(metrics: dict[str, list], out: Path) -> None:
     ]
 
     fig, axes = plt.subplots(2, 2, figsize=(12, 7))
-    fig.suptitle("Training curves — Qwen2.5-0.5B, IPD GRPO", fontsize=13, fontweight="bold")
+    fig.suptitle("Training curves — Qwen2.5-0.5B, PD GRPO", fontsize=13, fontweight="bold")
 
     for ax, (key, label, color) in zip(axes.flat, panels):
         vals = np.array(metrics.get(key, [float("nan")] * len(steps)), dtype=float)
@@ -399,7 +399,7 @@ def build_report(
         )
 
     report = f"""\
-# SanctGym IPD GRPO Experiment — Results Report
+# SanctGym PD GRPO Experiment — Results Report
 
 **Model:** Qwen2.5-0.5B-Instruct, full fine-tuning · **Algorithm:** GRPO
 **Run dir:** `{run_dir}`
@@ -532,7 +532,7 @@ def _def_rate(counts: dict) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Generate figures and a research report for an IPD GRPO run.",
+        description="Generate figures and a research report for an PD GRPO run.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--run_dir", type=Path, required=True, help="Run directory (contains metrics.jsonl)")

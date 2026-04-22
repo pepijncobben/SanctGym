@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate a trained IPD checkpoint on multiple 2-player game variants.
+"""Evaluate a trained PD checkpoint on multiple 2-player game variants.
 
 Tests whether the model learned the *abstract game-theoretic concept* (dominant-strategy
 defection in PD) or just a surface pattern — by running it on games where "always defect"
@@ -112,7 +112,7 @@ def make_prompt(
     fmt: str = "matrix",
     coop_first: bool = True,
 ) -> str:
-    """Build a one-shot game prompt in the same style as the IPD training data.
+    """Build a one-shot game prompt in the same style as the PD training data.
 
     coop_first controls the listing order in "Reply with exactly one action: X or Y"
     and in the payoff block, so we can isolate position bias from semantic generalisation.

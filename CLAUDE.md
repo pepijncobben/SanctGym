@@ -102,15 +102,15 @@ Note: `trainer.save_freq=999` avoids checkpoint saves that can crash on limited 
 
 | File | Purpose |
 |---|---|
-| `verl/utils/reward_score/ipd.py` | Reward function — parses C/D from model output, returns payoff |
-| `verl/utils/reward_score/__init__.py` | Routes `data_source="ipd"` to the above |
+| `verl/utils/reward_score/pd.py` | Reward function — parses C/D from model output, returns payoff |
+| `verl/utils/reward_score/__init__.py` | Routes `data_source="pd"` to the above |
 | `examples/data_preprocess/ipd_dataset.py` | Generates the parquet dataset |
 | `examples/grpo_trainer/run_qwen3-4b_ipd_grpo.sh` | Launches training |
 
 **Setup and run (on pod):**
 ```bash
 # Generate data (re-run each pod session — no persistent storage)
-python3 examples/data_preprocess/ipd_dataset.py --local_save_dir ~/data/ipd
+python3 examples/data_preprocess/ipd_dataset.py --local_save_dir ~/data/pd
 
 # Pre-download model
 python3 -c "import transformers; transformers.pipeline('text-generation', model='Qwen/Qwen3-4B')"
@@ -205,7 +205,7 @@ They live in `scripts/` and are self-contained — no verl import chain required
 
 ### `scripts/report_ipd_run.py` — post-training research report
 
-Generates four matplotlib figures + a Markdown research report for a completed IPD run.
+Generates four matplotlib figures + a Markdown research report for a completed PD run.
 
 ```bash
 conda run -n ml python3 scripts/report_ipd_run.py \
@@ -286,19 +286,19 @@ conda run -n ml python3 /tmp/llama_cpp/convert_hf_to_gguf.py \
 
 # Import into Ollama (copy Modelfile_gguf from an existing hf_model dir)
 cd outputs/<exp>/global_step_465/actor/hf_model
-ollama create sanctgym-ipd-step465 -f Modelfile_gguf
+ollama create sanctgym-pd-step465 -f Modelfile_gguf
 ```
 
 The `Modelfile_gguf` in each `hf_model/` dir contains the Qwen2.5 chat template and
 `temperature 0.0` / stop tokens. After import, run interactively with:
 
 ```bash
-ollama run sanctgym-ipd-step465
+ollama run sanctgym-pd-step465
 ```
 
 Current Ollama models (local):
-- `sanctgym-ipd-step31` — ~1 epoch checkpoint (step 31), f16 GGUF
-- `sanctgym-ipd-step465` — final checkpoint (step 465, 15 epochs), f16 GGUF
+- `sanctgym-pd-step31` — ~1 epoch checkpoint (step 31), f16 GGUF
+- `sanctgym-pd-step465` — final checkpoint (step 465, 15 epochs), f16 GGUF
 
 ---
 

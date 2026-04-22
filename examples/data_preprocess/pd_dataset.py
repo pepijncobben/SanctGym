@@ -20,7 +20,7 @@ can parse the model's response correctly.
 
 Usage:
     python examples/data_preprocess/ipd_dataset.py \
-        --local_save_dir ~/data/ipd \
+        --local_save_dir ~/data/pd \
         --p_cooperate 0.5 \
         --train_size 1000 \
         --test_size 200 \
@@ -70,7 +70,7 @@ for _T, _R, _P, _S in PAYOFF_VARIANTS:
 
 FORMATS = ["matrix", "sentence"]
 
-DATA_SOURCE = "ipd"
+DATA_SOURCE = "pd"
 
 
 # ---------------------------------------------------------------------------
@@ -215,7 +215,7 @@ if __name__ == "__main__":
                         help="Opponent cooperation probability. Default: 0.5.")
     parser.add_argument("--seed", type=int, default=42,
                         help="Random seed for reproducibility.")
-    parser.add_argument("--local_save_dir", type=str, default="~/data/ipd",
+    parser.add_argument("--local_save_dir", type=str, default="~/data/pd",
                         help="Output directory for parquet files.")
     args = parser.parse_args()
 

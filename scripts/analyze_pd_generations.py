@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Analyze IPD training artifacts for curves, behavior, and reward-hacking checks.
+"""Analyze PD training artifacts for curves, behavior, and reward-hacking checks.
 
-Expected inputs from the IPD GRPO run script:
+Expected inputs from the PD GRPO run script:
 - metrics.jsonl (trainer file logger output)
 - validation_generations/*.jsonl (validation prompts + responses + reward metadata)
 
@@ -246,7 +246,7 @@ def _build_report(
     metrics_rows: list[dict[str, Any]],
 ) -> str:
     lines: list[str] = []
-    lines.append("# IPD Run Analysis")
+    lines.append("# PD Run Analysis")
     lines.append("")
 
     if not validation_summary:
@@ -332,7 +332,7 @@ def _build_report(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Analyze IPD run artifacts and emit reward-hacking diagnostics.")
+    parser = argparse.ArgumentParser(description="Analyze PD run artifacts and emit reward-hacking diagnostics.")
     parser.add_argument(
         "--run_dir",
         type=Path,
