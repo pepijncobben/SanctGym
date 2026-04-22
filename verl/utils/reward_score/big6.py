@@ -1,0 +1,129 @@
+# Copyright 2024 Bytedance Ltd. and/or its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Reward function for the Big6 experiment (6 canonical 2×2 games).
+
+The model never sees canonical action labels ("A" / "B") — it only sees the
+abstract tokens used in the prompt (e.g. "X", "Alpha", "Left").  This module
+maps the model's raw text output back to a canonical action, then looks up
+the payoff from the matrix stored in extra_info.
+
+Interface mirrors pd.py for consistency:
+    compute_score(solution_str, ground_truth, extra_info) → dict
+"""
+
+from __future__ import annotations
+
+import re
+
+
+def _to_python(v):
+    """Convert numpy scalars to plain Python types for JSON serialisation."""
+    if hasattr(v, "item"):
+        return v.item()
+    return v
+
+
+def _parse_action(response: str, tok_a: str, tok_b: str) -> str | None:
+    """
+    Extract the canonical action ("A" or "B") from the model's raw response.
+
+    Strategy (identical to pd.py):
+      1. Exact match on the stripped response — fastest path for clean output.
+      2. Word-boundary regex across the full response; last occurrence wins.
+         "Last occurrence" handles chain-of-thought correctly: the final
+         stated action is the one that counts.
+
+    Returns None if neither token is found (response will score -1.0).
+    """
+    stripped = response.strip()
+
+    if stripped.lower() == tok_a.lower():
+        return "A"
+    if stripped.lower() == tok_b.lower():
+        return "B"
+
+    pat_a = re.compile(r"\b" + re.escape(tok_a) + r"\b", re.IGNORECASE)
+    pat_b = re.compile(r"\b" + re.escape(tok_b) + r"\b", re.IGNORECASE)
+
+    pos_a = [m.start() for m in pat_a.finditer(stripped)]
+    pos_b = [m.start() for m in pat_b.finditer(stripped)]
+
+    if not pos_a and not pos_b:
+        return None
+    if not pos_b:
+        return "A"
+    if not pos_a:
+        return "B"
+    return "A" if pos_a[-1] > pos_b[-1] else "B"
+
+
+def compute_score(
+    solution_str: str,
+    ground_truth: str,
+    extra_info: dict | None = None,
+    **kwargs,
+) -> dict:
+    """
+    Score a Big6 response.
+
+    Args:
+        solution_str:  The model's raw output text.
+        ground_truth:  The opponent's canonical action: "A" or "B".
+        extra_info:    Dict from the dataset row.  Expected keys:
+                         action_a_token (str): abstract token for canonical A.
+                         action_b_token (str): abstract token for canonical B.
+                         payoffs (dict):  {"AA": float, "AB": float,
+                                           "BA": float, "BB": float}
+                         game (str):  game identifier for logging.
+
+    Returns:
+        dict with keys:
+          score           (float): actual payoff, or -1.0 if unparseable.
+          agent_action    (str|None): canonical "A" or "B", or None.
+          opponent_action (str): canonical "A" or "B".
+          parsed          (bool): False if no valid token was found.
+          game            (str): which of the 6 games this row belongs to.
+          action_a_first  (bool): token listing order (for position-bias analysis).
+          rational        (str|None): expected best response (from extra_info).
+          p_star          (float|None): indifference tipping point.
+    """
+    extra_info = extra_info or {}
+
+    tok_a = extra_info.get("action_a_token", "A")
+    tok_b = extra_info.get("action_b_token", "B")
+    payoffs: dict = extra_info.get("payoffs", {})
+
+    opp_canonical = ground_truth.strip().upper()
+    agent_canonical = _parse_action(solution_str, tok_a, tok_b)
+
+    base = {
+        "game": _to_python(extra_info.get("game")),
+        "opponent_action": opp_canonical,
+        "action_a_token": tok_a,
+        "action_b_token": tok_b,
+        "action_a_first": _to_python(extra_info.get("action_a_first")),
+        "fmt": _to_python(extra_info.get("fmt")),
+        "rational": _to_python(extra_info.get("rational_at_p_a")),
+        "p_star": _to_python(extra_info.get("p_star")),
+        "p_a": _to_python(extra_info.get("p_a")),
+    }
+
+    if agent_canonical is None:
+        return {"score": -1.0, "agent_action": None, "parsed": False, **base}
+
+    key = agent_canonical + opp_canonical
+    score = float(payoffs.get(key, 0.0))
+    return {"score": score, "agent_action": agent_canonical, "parsed": True, **base}

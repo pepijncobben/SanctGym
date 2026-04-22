@@ -104,13 +104,13 @@ Note: `trainer.save_freq=999` avoids checkpoint saves that can crash on limited 
 |---|---|
 | `verl/utils/reward_score/pd.py` | Reward function — parses C/D from model output, returns payoff |
 | `verl/utils/reward_score/__init__.py` | Routes `data_source="pd"` to the above |
-| `examples/data_preprocess/ipd_dataset.py` | Generates the parquet dataset |
-| `examples/grpo_trainer/run_qwen3-4b_ipd_grpo.sh` | Launches training |
+| `examples/data_preprocess/pd_dataset.py` | Generates the parquet dataset |
+| `examples/grpo_trainer/run_qwen3-4b_pd_grpo.sh` | Launches training |
 
 **Setup and run (on pod):**
 ```bash
 # Generate data (re-run each pod session — no persistent storage)
-python3 examples/data_preprocess/ipd_dataset.py --local_save_dir ~/data/pd
+python3 examples/data_preprocess/pd_dataset.py --local_save_dir ~/data/pd
 
 # Pre-download model
 python3 -c "import transformers; transformers.pipeline('text-generation', model='Qwen/Qwen3-4B')"
@@ -171,17 +171,17 @@ bash examples/grpo_trainer/run_qwen3-4b_ipd_grpo.sh
 **Reward-hacking checks (automated):**
 - The run script calls:
   ```bash
-  python3 scripts/analyze_ipd_generations.py \
+  python3 scripts/analyze_pd_generations.py \
     --run_dir outputs/<project>/<experiment> \
     --validation_dir outputs/<project>/<experiment>/validation_generations \
     --metrics_file outputs/<project>/<experiment>/metrics.jsonl \
     --out_dir outputs/<project>/<experiment>/analysis
   ```
 - Generated files:
-  - `analysis/ipd_report.md` — human-readable summary and red-flag checks
-  - `analysis/ipd_validation_summary.csv` — per-step behavior stats
-  - `analysis/ipd_metrics_curves.csv` — compact scalar curves export
-  - `analysis/ipd_flags.json` — machine-readable anomalies/flags
+  - `analysis/pd_report.md` — human-readable summary and red-flag checks
+  - `analysis/pd_validation_summary.csv` — per-step behavior stats
+  - `analysis/pd_metrics_curves.csv` — compact scalar curves export
+  - `analysis/pd_flags.json` — machine-readable anomalies/flags
 
 **Optional W&B logging:**
 - If `WANDB_API_KEY` is set, the run script enables `wandb` logger automatically (`console + file + wandb`).
@@ -198,18 +198,75 @@ All metrics flow through all backends concurrently — if you want to add MLflow
 
 ---
 
+### Experiment 2: Big6 — 6 canonical 2×2 games (GRPO)
+
+**Goal:** Train a model that learns to maximise payoffs by reading the matrix — not by token memorisation. The PD experiment showed Qwen2.5-0.5B learned "always output Defect" rather than game-theoretic reasoning. Big6 fixes this with abstract action tokens and random payoff values.
+
+**Model:** `Qwen/Qwen3-4B` (LoRA rank 32, bf16, RTX 4090)
+
+**Key files:**
+
+| File | Purpose |
+|---|---|
+| `examples/data_preprocess/big6_dataset.py` | Generates 3 000 train / 600 val rows across 6 games |
+| `verl/utils/reward_score/big6.py` | Reward function — parses abstract token, returns matrix payoff |
+| `verl/utils/reward_score/__init__.py` | Routes `data_source="big6"` to the above |
+| `examples/grpo_trainer/run_qwen3-4b_big6_grpo.sh` | Launches training |
+
+**Setup and run (on pod):**
+```bash
+python3 examples/data_preprocess/big6_dataset.py --local_save_dir ~/data/big6
+python3 -c "import transformers; transformers.pipeline('text-generation', model='Qwen/Qwen3-4B')"
+bash examples/grpo_trainer/run_qwen3-4b_big6_grpo.sh
+```
+
+**The 6 games:**
+
+| Game | Ordinal constraints | Dominant strategy | Rational at p=0.5 |
+|---|---|---|---|
+| `pd` | T > R > P > S, 2R > T+S | B (defect) | B |
+| `chicken` | T > R > S > P | None (anti-coordinate) | Depends on p* |
+| `stag` | R > max(T,P), P > S | None (two NE: A,A and B,B) | A (usually) |
+| `bos` | Row player: R > P > 0, off-diag = 0 | None (asymmetric coord.) | A |
+| `coord` | R > P > 0, off-diag = 0 (symmetric) | None (pure match) | A |
+| `harmony` | R > T, S > P | A (cooperate) | A |
+
+**Dataset design — key differences from pd_dataset.py:**
+- **No semantic action tokens**: uses abstract pairs (X/Y, Alpha/Beta, Left/Right, …). No "Cooperate" / "Defect" anywhere. Model must read the matrix.
+- **No game name in the prompt**: structure lives entirely in the payoff numbers.
+- **Random payoffs per row**: cardinal values sampled within each game's ordinal constraints. Every row has a unique matrix — impossible to memorise specific numbers.
+- **500 train + 100 val rows per game** = 3 000 train / 600 val total, shuffled.
+- **p* (tipping point) stored per row**: opponent-cooperation probability where agent is indifferent. Useful for tipping-point sweep analysis without regenerating data.
+
+**Payoff tipping point formula** (for games without a dominant strategy):
+```
+p* = (payoffs["BB"] - payoffs["AB"]) / (payoffs["AA"] - payoffs["AB"] - payoffs["BA"] + payoffs["BB"])
+```
+`p* ∉ [0,1]` → dominant strategy. Stored as `None` in `extra_info["p_star"]`.
+
+**Reward function (big6.py):**
+- Same parsing strategy as pd.py: exact match → word-boundary regex → last occurrence.
+- Payoff lookup: `extra_info["payoffs"][agent_canonical + opp_canonical]` (e.g. `"AB"`).
+- Unparseable response → −1.0. No game-type logic in the reward function itself.
+
+**Training notes:**
+- SAVE_FREQ=94 (≈1 epoch with 3 000 rows and batch_size=32).
+- `trainer.test_freq=10` evaluates every 10 steps.
+
+---
+
 ## Analysis & evaluation scripts
 
 These scripts run locally (no GPU needed beyond loading a checkpoint for eval).
 They live in `scripts/` and are self-contained — no verl import chain required.
 
-### `scripts/report_ipd_run.py` — post-training research report
+### `scripts/report_pd_run.py` — post-training research report (PD experiment)
 
 Generates four matplotlib figures + a Markdown research report for a completed PD run.
 
 ```bash
-conda run -n ml python3 scripts/report_ipd_run.py \
-  --run_dir outputs/sanctgym_ipd/<experiment>
+conda run -n ml python3 scripts/report_pd_run.py \
+  --run_dir outputs/sanctgym_pd/<experiment>
 # outputs to <run_dir>/analysis/ by default
 ```
 

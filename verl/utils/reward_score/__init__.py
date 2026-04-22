@@ -107,6 +107,10 @@ def default_compute_score(
         from . import pd
 
         res = pd.compute_score(solution_str, ground_truth, extra_info=extra_info)
+    elif data_source == "big6":
+        from . import big6
+
+        res = big6.compute_score(solution_str, ground_truth, extra_info=extra_info)
     else:
         raise NotImplementedError(f"Reward function is not implemented for {data_source=}")
 
