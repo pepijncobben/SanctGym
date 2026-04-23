@@ -248,19 +248,25 @@ class BaseEngineCtx:
         # manually offloaded to CPU during the rollout phase (engine_workers line 670)
         # even when param_offload=False.  load_fsdp_model_to_gpu is a no-op when
         # the model is already on GPU, so this is safe to call unconditionally.
+        # forward_only engines (ref) should be offloaded to CPU after every forward
+        # pass — they have no optimizer and previously relied on FSDP's CPUOffload for
+        # this.  Non-forward_only engines (actor) only offload when param_offload=True.
+        is_forward_only = getattr(getattr(self.engine, "engine_config", None), "forward_only", False)
+        model_to_cpu = True if is_forward_only else self.engine.is_param_offload_enabled
+
         if self.mode == "eval":
             self.engine.to(
                 device=device,
-                model=True if going_to_gpu else self.engine.is_param_offload_enabled,
+                model=True if going_to_gpu else model_to_cpu,
                 optimizer=False,
                 grad=False,
             )
         elif self.mode == "train":
             self.engine.to(
                 device=device,
-                model=True if going_to_gpu else self.engine.is_param_offload_enabled,
+                model=True if going_to_gpu else model_to_cpu,
                 optimizer=self.engine.is_optimizer_offload_enabled,
-                grad=True if going_to_gpu else self.engine.is_param_offload_enabled,
+                grad=True if going_to_gpu else model_to_cpu,
             )
 
     def __enter__(self):

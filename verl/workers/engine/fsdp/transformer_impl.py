@@ -663,9 +663,9 @@ class FSDPEngine(BaseEngine):
         """
         super().to(device=device, model=model, optimizer=optimizer, grad=grad)
 
-        if self.engine_config.forward_only:
-            # force cpu_offload
-            return
+        # forward_only (ref) has no optimizer, so the load/offload below is safe.
+        # Previously this returned early assuming FSDP's own CPUOffload handled it,
+        # but we removed that to fix single-GPU crashes.
 
         device_name = get_device_name()
 
