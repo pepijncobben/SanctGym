@@ -242,14 +242,25 @@ class BaseEngineCtx:
     def _context_switch(self, device):
         if self.disable_auto_offload:
             return
+        device_name = get_device_name()
+        going_to_gpu = device == device_name
+        # When moving TO the compute device, always load — the actor may have been
+        # manually offloaded to CPU during the rollout phase (engine_workers line 670)
+        # even when param_offload=False.  load_fsdp_model_to_gpu is a no-op when
+        # the model is already on GPU, so this is safe to call unconditionally.
         if self.mode == "eval":
-            self.engine.to(device=device, model=self.engine.is_param_offload_enabled, optimizer=False, grad=False)
+            self.engine.to(
+                device=device,
+                model=True if going_to_gpu else self.engine.is_param_offload_enabled,
+                optimizer=False,
+                grad=False,
+            )
         elif self.mode == "train":
             self.engine.to(
                 device=device,
-                model=self.engine.is_param_offload_enabled,
+                model=True if going_to_gpu else self.engine.is_param_offload_enabled,
                 optimizer=self.engine.is_optimizer_offload_enabled,
-                grad=self.engine.is_param_offload_enabled,
+                grad=True if going_to_gpu else self.engine.is_param_offload_enabled,
             )
 
     def __enter__(self):
