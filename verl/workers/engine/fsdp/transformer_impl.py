@@ -333,12 +333,13 @@ class FSDPEngine(BaseEngine):
             # cpu_offload:
             # - actor: None
             # - critic: None
-            # - ref: CPUOffload(offload_params=True)
+            # - ref: CPUOffload(offload_params=True) only when param_offload is explicitly set
 
-            # We force reference policy to use CPUOffload to save memory.
-            # We force turn off CPUOffload for actor because it causes incorrect results when using grad accumulation
+            # CPUOffload on single-GPU (NO_SHARD) hits a PyTorch assertion in
+            # _check_on_compute_device before params are moved to GPU.  Only
+            # enable it when the caller explicitly requests offload via param_offload.
             cpu_offload = None
-            if self.engine_config.forward_only:
+            if self.engine_config.forward_only and self.engine_config.param_offload:
                 cpu_offload = CPUOffload(offload_params=True)
                 self._is_offload_param = False
                 self._is_offload_optimizer = False
@@ -359,13 +360,17 @@ class FSDPEngine(BaseEngine):
         elif self.engine_config.strategy == "fsdp2":
             # - actor: offload_policy
             # - critic: offload_policy
-            # - ref: CPUOffloadPolicy(pin_memory=True)
+            # - ref: CPUOffloadPolicy only when offload_policy is explicitly set
+            #
+            # Forcing CPUOffloadPolicy whenever forward_only=True causes a
+            # PyTorch assertion on single-GPU (NO_SHARD) because
+            # _check_on_compute_device fires before the async CPU→GPU copy.
             assert CPUOffloadPolicy is not None, "PyTorch version >= 2.4 is required for using fully_shard API (FSDP2)"
             mp_policy = MixedPrecisionPolicy(
                 param_dtype=param_dtype, reduce_dtype=reduce_dtype, cast_forward_inputs=True
             )
             offload_policy = None
-            if self.engine_config.offload_policy or self.engine_config.forward_only:
+            if self.engine_config.offload_policy:
                 self._is_offload_param = False
                 self._is_offload_optimizer = False
                 offload_policy = CPUOffloadPolicy(pin_memory=True)
