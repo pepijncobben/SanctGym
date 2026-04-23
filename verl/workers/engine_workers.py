@@ -633,6 +633,13 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
         set_expandable_segments(False)
         log_gpu_memory_usage("Before resume weights", logger=logger)
 
+        # Flush PyTorch's caching allocator before waking vLLM.  After the
+        # training backward pass the cache holds gradients/activations that
+        # are logically free but still consume physical CUDA memory.  vLLM's
+        # cumem_allocator (cuMemCreate path) can't see that memory and will
+        # OOM trying to allocate its weight buffers on wake_up.
+        aggressive_empty_cache(force_sync=True)
+
         # 1. resume weights and update weights
         if self.config.rollout.free_cache_engine:
             await self.rollout.resume(tags=["weights"])
@@ -648,10 +655,12 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
         )
 
         do_lora_base_sync = False
-        if not self.peft_merge and peft_config is not None:
-            # set sleep level for LoRA adapter weights only sync
-            # TODO: make this configurable so that users with small
-            # main memory can trade sync time to avoid OOM
+        if not self.peft_merge and peft_config is not None and not self.config.rollout.free_cache_engine:
+            # With free_cache_engine=True, keep sleep_level as-is (level 2).
+            # Downgrading to level 1 here would make future sleep() keep vLLM
+            # weights on GPU, then resume(tags=["weights"]) tries to re-alloc
+            # them → OOM.  The optimisation (skip base weights on subsequent
+            # steps) is only safe when free_cache_engine is not in use.
             self.rollout.sleep_level = 1
 
             do_lora_base_sync = (not self.base_sync_done) or (
