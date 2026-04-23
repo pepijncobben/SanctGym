@@ -92,13 +92,13 @@ def compute_score(
     Returns:
         dict with keys:
           score           (float): actual payoff, or -1.0 if unparseable.
-          agent_action    (str|None): canonical "A" or "B", or None.
+          agent_action    (str): canonical "A" or "B", or "" if unparseable.
           opponent_action (str): canonical "A" or "B".
           parsed          (bool): False if no valid token was found.
           game            (str): which of the 6 games this row belongs to.
           action_a_first  (bool): token listing order (for position-bias analysis).
-          rational        (str|None): expected best response (from extra_info).
-          p_star          (float|None): indifference tipping point.
+          rational        (str): expected best response (from extra_info).
+          p_star          (float): indifference tipping point, nan for dominant-strategy games.
     """
     extra_info = extra_info or {}
 
@@ -109,6 +109,8 @@ def compute_score(
     opp_canonical = ground_truth.strip().upper()
     agent_canonical = _parse_action(solution_str, tok_a, tok_b)
 
+    p_star_raw = _to_python(extra_info.get("p_star"))
+
     base = {
         "game": _to_python(extra_info.get("game")),
         "opponent_action": opp_canonical,
@@ -117,12 +119,14 @@ def compute_score(
         "action_a_first": _to_python(extra_info.get("action_a_first")),
         "fmt": _to_python(extra_info.get("fmt")),
         "rational": _to_python(extra_info.get("rational_at_p_a")),
-        "p_star": _to_python(extra_info.get("p_star")),
+        # None → nan so numpy can aggregate without TypeError (dominant-strategy rows have no p*)
+        "p_star": float("nan") if p_star_raw is None else float(p_star_raw),
         "p_a": _to_python(extra_info.get("p_a")),
     }
 
     if agent_canonical is None:
-        return {"score": -1.0, "agent_action": None, "parsed": False, **base}
+        # Empty string so metric_utils' isinstance(val, str) guard skips aggregation
+        return {"score": -1.0, "agent_action": "", "parsed": False, **base}
 
     key = agent_canonical + opp_canonical
     score = float(payoffs.get(key, 0.0))
