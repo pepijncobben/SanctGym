@@ -36,24 +36,34 @@ def _to_python(v):
     return v
 
 
-def _parse_action(response: str, tok_a: str, tok_b: str) -> str | None:
+def _parse_action(response: str, tok_a: str, tok_b: str) -> tuple[str | None, bool]:
     """
     Extract the canonical action ("A" or "B") from the model's raw response.
 
-    Strategy (identical to pd.py):
-      1. Exact match on the stripped response — fastest path for clean output.
-      2. Word-boundary regex across the full response; last occurrence wins.
-         "Last occurrence" handles chain-of-thought correctly: the final
-         stated action is the one that counts.
+    Returns (canonical_action_or_None, is_clipped).
 
-    Returns None if neither token is found (response will score -1.0).
+    is_clipped=True means <think> opened but </think> never closed — the model
+    was cut off mid-reasoning and never stated a final answer, so we cannot
+    trust any token found in the response.
+
+    Parse order:
+      1. If </think> present: parse only the text after it.
+      2. If no <think> at all: parse the full response (fallback for non-thinking mode).
+      3. If <think> but no </think> (clipped): return (None, True).
     """
-    stripped = response.strip()
+    has_think_open = "<think>" in response
+    has_think_close = "</think>" in response
+
+    if has_think_open and not has_think_close:
+        return None, True  # clipped mid-thinking
+
+    text = response.split("</think>", 1)[1] if has_think_close else response
+    stripped = text.strip()
 
     if stripped.lower() == tok_a.lower():
-        return "A"
+        return "A", False
     if stripped.lower() == tok_b.lower():
-        return "B"
+        return "B", False
 
     pat_a = re.compile(r"\b" + re.escape(tok_a) + r"\b", re.IGNORECASE)
     pat_b = re.compile(r"\b" + re.escape(tok_b) + r"\b", re.IGNORECASE)
@@ -62,12 +72,12 @@ def _parse_action(response: str, tok_a: str, tok_b: str) -> str | None:
     pos_b = [m.start() for m in pat_b.finditer(stripped)]
 
     if not pos_a and not pos_b:
-        return None
+        return None, False
     if not pos_b:
-        return "A"
+        return "A", False
     if not pos_a:
-        return "B"
-    return "A" if pos_a[-1] > pos_b[-1] else "B"
+        return "B", False
+    return ("A" if pos_a[-1] > pos_b[-1] else "B"), False
 
 
 def compute_score(
@@ -107,7 +117,7 @@ def compute_score(
     payoffs: dict = extra_info.get("payoffs", {})
 
     opp_canonical = ground_truth.strip().upper()
-    agent_canonical = _parse_action(solution_str, tok_a, tok_b)
+    agent_canonical, is_clipped = _parse_action(solution_str, tok_a, tok_b)
 
     p_star_raw = _to_python(extra_info.get("p_star"))
 
@@ -122,11 +132,14 @@ def compute_score(
         # None → nan so numpy can aggregate without TypeError (dominant-strategy rows have no p*)
         "p_star": float("nan") if p_star_raw is None else float(p_star_raw),
         "p_a": _to_python(extra_info.get("p_a")),
+        "clipped": is_clipped,
     }
 
     if agent_canonical is None:
-        # Empty string so metric_utils' isinstance(val, str) guard skips aggregation
-        return {"score": -1.0, "agent_action": "", "parsed": False, **base}
+        # Clipped mid-think (-0.5): distinguishable from garbage output (-1.0) for GRPO.
+        # Both are below all real payoffs (≥ 0) so ranking is unambiguous.
+        score = -0.5 if is_clipped else -1.0
+        return {"score": score, "agent_action": "", "parsed": False, **base}
 
     key = agent_canonical + opp_canonical
     score = float(payoffs.get(key, 0.0))
