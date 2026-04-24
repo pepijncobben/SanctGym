@@ -7,7 +7,8 @@
 # Usage:
 #   bash examples/grpo_trainer/run_qwen3-4b_big6_grpo.sh
 #
-# Scaling to 4 GPUs: set N_GPUS=4 and TP_SIZE=2 below.
+# GPU config: 2× A100 80GB SXM (actor+ref on GPU 0, vLLM rollout on GPU 1 with TP=2).
+# For 1-GPU fallback: set N_GPUS=1, TP_SIZE=1, free_cache_engine=True.
 #
 # Dataset: 3 000 train rows (500/game × 6 games), shuffled.
 # With TRAIN_BATCH_SIZE=32 that is ~94 steps/epoch.
@@ -18,8 +19,8 @@ set -x
 # ---------------------------------------------------------------------------
 # Scale-up knobs
 # ---------------------------------------------------------------------------
-N_GPUS=1
-TP_SIZE=1
+N_GPUS=2
+TP_SIZE=2
 TRAIN_BATCH_SIZE=32
 LOG_VAL_GENERATIONS=30
 VAL_SAMPLES_PER_PROMPT=1
@@ -76,8 +77,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.fsdp_config.optimizer_offload=False \
     actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.tensor_model_parallel_size=${TP_SIZE} \
-    actor_rollout_ref.rollout.gpu_memory_utilization=0.4 \
-    actor_rollout_ref.rollout.free_cache_engine=True \
+    actor_rollout_ref.rollout.gpu_memory_utilization=0.9 \
     actor_rollout_ref.rollout.max_model_len=1024 \
     actor_rollout_ref.rollout.n=8 \
     actor_rollout_ref.rollout.load_format=safetensors \
