@@ -102,5 +102,5 @@ python3 -m verl.trainer.main_ppo \
     trainer.nnodes=1 \
     trainer.save_freq=${SAVE_FREQ} \
     trainer.test_freq=10 \
-    trainer.total_epochs=5 \
+    trainer.total_epochs=2 \
     2>&1 | tee "${train_dir}/train.log"
