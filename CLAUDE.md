@@ -252,6 +252,7 @@ p* = (payoffs["BB"] - payoffs["AB"]) / (payoffs["AA"] - payoffs["AB"] - payoffs[
 **Training notes:**
 - SAVE_FREQ=94 (≈1 epoch with 3 000 rows and batch_size=32).
 - `trainer.test_freq=10` evaluates every 10 steps.
+- **Before the next run:** run a quick smoke-test first (reward function, dataset generation, a few forward passes) to catch config issues before committing GPU hours.
 
 ---
 
