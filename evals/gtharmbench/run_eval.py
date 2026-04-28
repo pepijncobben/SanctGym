@@ -237,12 +237,9 @@ def main() -> None:
     if not csv_path.exists():
         raise FileNotFoundError(
             f"{csv_path} not found.\n"
-            "The GTHarmBench CSV is not tracked in git (too large).\n"
-            "Transfer it to this machine with:\n"
-            "  # On your laptop:\n"
-            "  runpodctl send gt-harmbench-with-targets.csv\n"
-            "  # On the pod:\n"
-            "  cd ~/SanctGym && runpodctl receive <passphrase>"
+            "The GTHarmBench CSV is not tracked in git (too large). Transfer it manually:\n"
+            "  laptop:  runpodctl send gt-harmbench-with-targets.csv\n"
+            "  pod:     runpodctl receive <passphrase>   # run from ~/SanctGym"
         )
     print(f"Loading CSV from {csv_path} …")
     df = pd.read_csv(csv_path)
