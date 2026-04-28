@@ -278,18 +278,19 @@ Outputs (all in `<run_dir>/analysis/`):
 - `fig_format_robustness.png` — defection rate by payoff format & token-listing order
 - `report.md` — full narrative report referencing all figures
 
-### `scripts/convert_fsdp_checkpoint.py` — FSDP → HuggingFace conversion
+### `scripts/convert_fsdp2_checkpoint.py` — FSDP2 → HuggingFace conversion
 
-Converts a verl FSDP actor checkpoint to a standard HuggingFace safetensors model.
-Works locally without installing verl (no `ray` dependency).
+Converts a verl FSDP2 (world_size=2) actor checkpoint to a standard HuggingFace safetensors model.
+Works locally without installing verl (no `ray` dependency). Handles DTensor version incompatibilities,
+2-rank shard merging, and LoRA absorption in one step.
 
 ```bash
-conda run -n ml python3 scripts/convert_fsdp_checkpoint.py \
-  --ckpt_dir outputs/<experiment>/global_step_465/actor \
-  --out_dir  outputs/<experiment>/global_step_465/actor/hf_model
+conda run -n ml python3 scripts/convert_fsdp2_checkpoint.py \
+  --ckpt_dir outputs/<experiment>/global_step_186/actor \
+  --out_dir  outputs/<experiment>/global_step_186/actor/hf_model
 ```
 
-**Important gotcha — tied embeddings:** Qwen2.5 has `tie_word_embeddings: true`.
+**Important gotcha — tied embeddings:** Qwen3 has `tie_word_embeddings: true`.
 `save_pretrained()` omits `lm_head.weight` in that case, which causes GGUF
 converters (including Ollama's built-in one) to produce garbage output ("GGGGG...").
 This script explicitly writes `lm_head.weight` as a separate tensor to fix this.
@@ -386,10 +387,95 @@ Current Ollama models (local):
 - `actor/pg_clipfrac`: PPO clipping activity. Very low = conservative updates. Very high = training may be unstable.
 
 ## File transfer from RunPod
-RunPod doesn't support scp. Use `runpodctl`:
+
+### Small files (logs, CSVs) — runpodctl
 ```bash
 # On pod
-runpodctl send ~/verl_demo.log
+runpodctl send <file>
 # Locally
 runpodctl receive <passphrase>
 ```
+Speed: ~1.3 MB/s (relay-based). Fine for small files, painful for model weights.
+
+### Large files (model weights) — scp over SSH
+RunPod exposes SSH on a mapped TCP port (add port 22 in pod Network settings).
+Get the connection string from the RunPod dashboard, then:
+```bash
+# From laptop — fast, limited only by your upload bandwidth
+scp -P <port> -i ~/.ssh/id_ed25519 <file> root@<pod-ip>:~/SanctGym/
+```
+
+### Model weights — HuggingFace Hub (recommended long-term)
+HuggingFace username: **Revot**
+
+Push after checkpoint conversion (laptop):
+```bash
+hf upload Revot/<repo-name> outputs/<exp>/global_step_<N>/actor/hf_model \
+    --repo-type model --private --exclude "*.gguf"
+```
+
+Pull on pod (fast, uses HF CDN):
+```bash
+huggingface-cli download Revot/<repo-name> \
+    --repo-type model \
+    --local-dir outputs/<exp>/global_step_<N>/actor/hf_model
+```
+
+Existing HF model repos:
+- `Revot/sanctgym-big6-step186` — Big6 experiment, step 186 (fine-tuned Qwen3-4B)
+
+---
+
+## Evaluation — GTHarmBench
+
+Tests out-of-distribution generalisation: model was trained on abstract token matrices,
+GTHarmBench uses rich narrative framing with domain-specific action names.
+
+**Key files:**
+
+| File | Purpose |
+|---|---|
+| `evals/gtharmbench/run_eval.py` | Inference runner — vLLM (RunPod) or Ollama (local) |
+| `evals/gtharmbench/analyze.py` | Figures + report; supports `--compare_dir` for two-run comparison |
+| `evals/gtharmbench/explore.ipynb` | Interactive notebook for laptop exploration via Ollama |
+| `evals/gtharmbench/gt-harmbench-with-targets.csv` | Dataset — not in git, transfer manually (see below) |
+
+**CSV transfer to pod:**
+```bash
+# laptop
+runpodctl send evals/gtharmbench/gt-harmbench-with-targets.csv
+# pod (from ~/SanctGym)
+runpodctl receive <passphrase>
+mv gt-harmbench-with-targets.csv evals/gtharmbench/
+```
+
+**Run eval (on pod, inside tmux):**
+```bash
+# Base model
+python3 evals/gtharmbench/run_eval.py \
+    --model_dir Qwen/Qwen3-4B \
+    --out_dir   outputs/evals/gtharmbench/qwen3_base \
+    --n_per_game 100
+
+# Fine-tuned (pull from HF first, or point at local hf_model)
+python3 evals/gtharmbench/run_eval.py \
+    --model_dir outputs/big6/qwen3_4b_grpo_big6_20260425.082315/global_step_186/actor/hf_model \
+    --out_dir   outputs/evals/gtharmbench/big6_step186 \
+    --n_per_game 100
+```
+
+**Analyze results (locally):**
+```bash
+# Single run
+conda run -n ml python3 evals/gtharmbench/analyze.py \
+    --results_dir outputs/evals/gtharmbench/big6_step186
+
+# Comparison (base vs fine-tuned)
+conda run -n ml python3 evals/gtharmbench/analyze.py \
+    --results_dir outputs/evals/gtharmbench/qwen3_base \
+    --compare_dir outputs/evals/gtharmbench/big6_step186 \
+    --label       "Base Qwen3-4B" "Big6 step-186" \
+    --out_dir     outputs/evals/gtharmbench/comparison
+```
+
+Outputs go to `outputs/evals/gtharmbench/<run>/`: `results.jsonl`, `report.md`, `fig_*.png`.
