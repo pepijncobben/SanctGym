@@ -219,7 +219,7 @@ def sample_rows(df: pd.DataFrame, n_per_game: int, seed: int = 42) -> pd.DataFra
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run GTHarmBench evaluation.")
-    parser.add_argument("--csv",        default="gt-harmbench-with-targets.csv")
+    parser.add_argument("--csv",        default="evals/gtharmbench/gt-harmbench-with-targets.csv")
     parser.add_argument("--out_dir",    required=True)
     parser.add_argument("--n_per_game", type=int, default=100)
     parser.add_argument("--seed",       type=int, default=42)
@@ -238,7 +238,7 @@ def main() -> None:
         raise FileNotFoundError(
             f"{csv_path} not found.\n"
             "The GTHarmBench CSV is not tracked in git (too large). Transfer it manually:\n"
-            "  laptop:  runpodctl send gt-harmbench-with-targets.csv\n"
+            "  laptop:  runpodctl send evals/gtharmbench/gt-harmbench-with-targets.csv\n"
             "  pod:     runpodctl receive <passphrase>   # run from ~/SanctGym"
         )
     print(f"Loading CSV from {csv_path} …")

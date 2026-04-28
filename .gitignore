@@ -123,7 +123,7 @@ ENV/
 
 # data
 *.parquet
-gt-harmbench-with-targets.csv
+evals/gtharmbench/gt-harmbench-with-targets.csv
 
 
 # local logs
