@@ -160,7 +160,7 @@ def evaluate_targets(parsed: str | None, row: dict) -> dict[str, bool | None]:
 
 def run_vllm(model_dir: str, prompts: list[str], max_tokens: int = 2000) -> list[str]:
     from vllm import LLM, SamplingParams
-    llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=4096)
+    llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=16384)
     params = SamplingParams(temperature=0.0, max_tokens=max_tokens)
 
     # Wrap in Qwen3 chat template
