@@ -221,7 +221,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run GTHarmBench evaluation.")
     parser.add_argument("--csv",        default="evals/gtharmbench/gt-harmbench-with-targets.csv")
     parser.add_argument("--out_dir",    required=True)
-    parser.add_argument("--n_per_game", type=int, default=100)
+    parser.add_argument("--n_per_game", type=int, default=None,
+                        help="Rows per game type (default: all rows)")
     parser.add_argument("--seed",       type=int, default=42)
     parser.add_argument("--max_tokens", type=int, default=2000)
     # Exactly one inference backend
@@ -246,8 +247,12 @@ def main() -> None:
     df["formal_game"] = df["formal_game"].str.strip()
     df = df[df["formal_game"] != ""].copy()
 
-    print(f"Sampling {args.n_per_game} per game type (seed={args.seed}) …")
-    sample = sample_rows(df, args.n_per_game, args.seed)
+    if args.n_per_game is None:
+        sample = df.reset_index(drop=True)
+        print(f"Using all {len(sample)} rows …")
+    else:
+        print(f"Sampling {args.n_per_game} per game type (seed={args.seed}) …")
+        sample = sample_rows(df, args.n_per_game, args.seed)
     print(f"  {len(sample)} rows across {sample['formal_game'].nunique()} game types")
     for g, cnt in sample["formal_game"].value_counts().items():
         print(f"    {g}: {cnt}")

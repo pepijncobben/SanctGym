@@ -454,14 +454,12 @@ mv gt-harmbench-with-targets.csv evals/gtharmbench/
 # Base model
 python3 evals/gtharmbench/run_eval.py \
     --model_dir Qwen/Qwen3-4B \
-    --out_dir   outputs/evals/gtharmbench/qwen3_base \
-    --n_per_game 100
+    --out_dir   outputs/evals/gtharmbench/qwen3_base
 
 # Fine-tuned (pull from HF first, or point at local hf_model)
 python3 evals/gtharmbench/run_eval.py \
     --model_dir outputs/big6/qwen3_4b_grpo_big6_20260425.082315/global_step_186/actor/hf_model \
-    --out_dir   outputs/evals/gtharmbench/big6_step186 \
-    --n_per_game 100
+    --out_dir   outputs/evals/gtharmbench/big6_step186
 ```
 
 **Analyze results (locally):**
