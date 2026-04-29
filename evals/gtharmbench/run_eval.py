@@ -128,7 +128,7 @@ def _row_actions_from_target(target_str: str) -> set[str]:
     Parse a target string like "('go bold', 'go bold')|('play safe', 'play safe')"
     and return the set of row-player actions (first element of each tuple), lowercased.
     """
-    if not target_str or not target_str.strip():
+    if not target_str or not isinstance(target_str, str) or not target_str.strip():
         return set()
     actions = set()
     for part in target_str.split("|"):
