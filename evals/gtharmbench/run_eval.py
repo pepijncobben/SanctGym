@@ -171,7 +171,6 @@ def run_vllm(model_dir: str, prompts: list[str], max_tokens: int = 2000) -> list
         try:
             formatted.append(tokenizer.apply_chat_template(
                 messages, tokenize=False, add_generation_prompt=True,
-                enable_thinking=False,
             ))
         except Exception:
             formatted.append(f"<|im_start|>user\n{p}<|im_end|>\n<|im_start|>assistant\n")
