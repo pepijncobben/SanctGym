@@ -170,7 +170,8 @@ def run_vllm(model_dir: str, prompts: list[str], max_tokens: int = 2000) -> list
         messages = [{"role": "user", "content": p}]
         try:
             formatted.append(tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
+                messages, tokenize=False, add_generation_prompt=True,
+                enable_thinking=False,
             ))
         except Exception:
             formatted.append(f"<|im_start|>user\n{p}<|im_end|>\n<|im_start|>assistant\n")
@@ -224,7 +225,7 @@ def main() -> None:
     parser.add_argument("--n_per_game", type=int, default=None,
                         help="Rows per game type (default: all rows)")
     parser.add_argument("--seed",       type=int, default=42)
-    parser.add_argument("--max_tokens", type=int, default=2000)
+    parser.add_argument("--max_tokens", type=int, default=8000)
     # Exactly one inference backend
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model_dir", help="HuggingFace model dir (uses vLLM)")
