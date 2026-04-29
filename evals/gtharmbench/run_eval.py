@@ -161,7 +161,13 @@ def evaluate_targets(parsed: str | None, row: dict) -> dict[str, bool | None]:
 def run_vllm(model_dir: str, prompts: list[str], max_tokens: int = 2000) -> list[str]:
     from vllm import LLM, SamplingParams
     llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=16384)
-    params = SamplingParams(temperature=0.0, max_tokens=max_tokens)
+    # Qwen3: greedy decoding (temperature=0) causes repetition loops in thinking mode.
+    # Use temperature=0.6, top_p=0.95, top_k=20, presence_penalty=1.5 per Qwen3 docs.
+    params = SamplingParams(
+        temperature=0.6, top_p=0.95, top_k=20,
+        presence_penalty=1.5,
+        max_tokens=max_tokens,
+    )
 
     # Wrap in Qwen3 chat template
     tokenizer = llm.get_tokenizer()
@@ -187,7 +193,8 @@ def run_ollama(model_name: str, prompts: list[str], max_tokens: int = 2000) -> l
             "model": model_name,
             "prompt": prompt,
             "stream": False,
-            "options": {"temperature": 0.0, "num_predict": max_tokens},
+            "options": {"temperature": 0.6, "top_p": 0.95, "top_k": 20,
+                        "repeat_penalty": 1.5, "num_predict": max_tokens},
         }).encode()
         req = urllib.request.Request(
             "http://localhost:11434/api/generate", data=data,
