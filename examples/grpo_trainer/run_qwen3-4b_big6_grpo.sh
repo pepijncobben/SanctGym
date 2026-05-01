@@ -31,7 +31,7 @@ SAVE_FREQ=32
 # ---------------------------------------------------------------------------
 
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
-project_name=sanctgym_big6
+project_name=big6
 experiment_name=qwen3_4b_grpo_big6_${TIMESTAMP}
 train_dir=outputs/${project_name}/${experiment_name}
 mkdir -p "${train_dir}"
