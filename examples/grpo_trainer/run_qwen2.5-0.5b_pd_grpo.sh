@@ -18,8 +18,8 @@ VAL_SAMPLES_PER_PROMPT=1
 SAVE_FREQ=31
 
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
-project_name=sanctgym_ipd
-experiment_name=qwen2.5_0.5b_grpo_ipd_${TIMESTAMP}
+project_name=pd
+experiment_name=qwen2.5_0.5b_grpo_pd_${TIMESTAMP}
 train_dir=outputs/${project_name}/${experiment_name}
 mkdir -p "${train_dir}"
 
@@ -88,9 +88,6 @@ python3 -m verl.trainer.main_ppo \
     trainer.total_epochs=15 \
     2>&1 | tee "${train_dir}/train.log"
 
-python3 scripts/analyze_ipd_generations.py \
+python3 scripts/report_pd_run.py \
     --run_dir "${train_dir}" \
-    --validation_dir "${validation_dir}" \
-    --metrics_file "${train_dir}/metrics.jsonl" \
-    --out_dir "${analysis_dir}" \
     2>&1 | tee "${analysis_dir}/analysis.log"
