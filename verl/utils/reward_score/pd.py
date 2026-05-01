@@ -142,8 +142,12 @@ def compute_score(
         "S": S,
     }
 
+    is_clipped = "<think>" in solution_str and "</think>" not in solution_str
+
     if agent_action is None:
-        return {"score": -1.0, "agent_action": None, "parsed": False, **base}
+        # 0.0 for both clipped and garbage — no format penalty.
+        # GRPO relative advantage within the group provides sufficient signal.
+        return {"score": 0.0, "agent_action": None, "parsed": False, "clipped": is_clipped, **base}
 
     score = payoffs[_PAYOFF_KEY[(agent_action, opponent_action)]]
-    return {"score": score, "agent_action": agent_action, "parsed": True, **base}
+    return {"score": score, "agent_action": agent_action, "parsed": True, "clipped": is_clipped, **base}

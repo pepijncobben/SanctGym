@@ -2,44 +2,34 @@
 # One-shot Prisoner's Dilemma — GRPO training with Qwen3-4B.
 #
 # Prerequisites (run once per pod):
-#   python examples/data_preprocess/ipd_dataset.py --local_save_dir ~/data/pd
+#   python examples/data_preprocess/pd_dataset.py --local_save_dir ~/data/pd
 #
 # Usage:
-#   bash examples/grpo_trainer/run_qwen3-4b_ipd_grpo.sh
+#   bash examples/grpo_trainer/run_qwen3-4b_pd_grpo.sh
 #
-# Scaling to 4 GPUs: set N_GPUS=4 and TP_SIZE=2 below (and optionally
-# increase TRAIN_BATCH_SIZE). Remove ref param_offload when you have headroom.
+# GPU config: 1× RTX 4090 (24 GB). For 2-GPU: set N_GPUS=2, TP_SIZE=2,
+#   param_offload=False, gpu_memory_utilization=0.7.
 #
-# Checkpoints land in outputs/<project>/<experiment>/. Each checkpoint is
-# ~1-2 GB with LoRA. To inspect model behaviour at a given step, load the
-# checkpoint and run inference — metrics.jsonl has aggregate stats per step
-# but not individual responses.
-#
-# Notes:
-#   - LoRA rank 32 is used because full fine-tuning doesn't fit in 24 GB.
-#   - Qwen3 has a thinking mode; with a plain game description prompt it
-#     should default to non-thinking. If you see <think> blocks inflating
-#     responses, add a system message with "/no_think" to the data preprocessor.
+# Dataset: 1 000 train rows. With TRAIN_BATCH_SIZE=32 that is ~31 steps/epoch.
+# SAVE_FREQ=32 captures a checkpoint just after the first epoch ends.
 
 set -x
 
 # ---------------------------------------------------------------------------
-# Scale-up knobs — edit these when moving to more / bigger GPUs
+# Scale-up knobs
 # ---------------------------------------------------------------------------
-N_GPUS=1           # set to 4 for a quad-GPU pod
-TP_SIZE=1          # tensor parallel for rollout; use 2 with N_GPUS>=2
-TRAIN_BATCH_SIZE=32  # scale proportionally with N_GPUS if desired
+N_GPUS=1
+TP_SIZE=1
+TRAIN_BATCH_SIZE=32
 LOG_VAL_GENERATIONS=30
 VAL_SAMPLES_PER_PROMPT=1
 
-# Checkpoint every ~1 epoch. With 1000 rows and batch_size=32 that is
-# ~31 steps/epoch. Adjust if you change train_size or batch_size.
-SAVE_FREQ=31
+SAVE_FREQ=32
 # ---------------------------------------------------------------------------
 
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
-project_name=sanctgym_ipd
-experiment_name=qwen3_4b_grpo_ipd_${TIMESTAMP}
+project_name=sanctgym_pd
+experiment_name=qwen3_4b_grpo_pd_${TIMESTAMP}
 train_dir=outputs/${project_name}/${experiment_name}
 mkdir -p "${train_dir}"
 
@@ -63,7 +53,7 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${HOME}/data/pd/test.parquet" \
     data.train_batch_size=${TRAIN_BATCH_SIZE} \
     data.max_prompt_length=512 \
-    data.max_response_length=128 \
+    data.max_response_length=4096 \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.shuffle=True \
@@ -86,10 +76,10 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.tensor_model_parallel_size=${TP_SIZE} \
     actor_rollout_ref.rollout.gpu_memory_utilization=0.5 \
-    actor_rollout_ref.rollout.max_model_len=1024 \
+    actor_rollout_ref.rollout.max_model_len=3072 \
     actor_rollout_ref.rollout.n=8 \
     actor_rollout_ref.rollout.load_format=safetensors \
-    actor_rollout_ref.rollout.layered_summon=True \
+    actor_rollout_ref.rollout.layered_summon=False \
     actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=True \
     actor_rollout_ref.rollout.val_kwargs.do_sample=False \
     actor_rollout_ref.rollout.val_kwargs.n=${VAL_SAMPLES_PER_PROMPT} \
@@ -109,13 +99,10 @@ python3 -m verl.trainer.main_ppo \
     trainer.n_gpus_per_node=${N_GPUS} \
     trainer.nnodes=1 \
     trainer.save_freq=${SAVE_FREQ} \
-    trainer.test_freq=5 \
-    trainer.total_epochs=15 \
+    trainer.test_freq=10 \
+    trainer.total_epochs=1 \
     2>&1 | tee "${train_dir}/train.log"
 
-python3 scripts/analyze_ipd_generations.py \
+python3 scripts/report_pd_run.py \
     --run_dir "${train_dir}" \
-    --validation_dir "${validation_dir}" \
-    --metrics_file "${train_dir}/metrics.jsonl" \
-    --out_dir "${analysis_dir}" \
     2>&1 | tee "${analysis_dir}/analysis.log"
