@@ -136,9 +136,10 @@ def compute_score(
     }
 
     if agent_canonical is None:
-        # Clipped mid-think (-0.5): distinguishable from garbage output (-1.0) for GRPO.
-        # Both are below all real payoffs (≥ 0) so ranking is unambiguous.
-        score = -0.5 if is_clipped else -1.0
+        # 0.0 for both clipped and garbage: no format penalty.
+        # GRPO relative advantage within the group provides sufficient signal to learn format.
+        # A -0.5 clip penalty was causing the model to shorten reasoning traces to avoid clipping.
+        score = 0.0
         return {"score": score, "agent_action": "", "parsed": False, **base}
 
     key = agent_canonical + opp_canonical

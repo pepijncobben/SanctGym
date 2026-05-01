@@ -12,7 +12,8 @@
 #
 # Dataset: 3 000 train rows (500/game × 6 games), shuffled.
 # With TRAIN_BATCH_SIZE=32 that is ~94 steps/epoch.
-# SAVE_FREQ=94 saves one checkpoint per epoch.
+# SAVE_FREQ=32 saves at steps 32, 64, 96, … — hits the ~step-30 convergence point and epoch boundary.
+# Set to 94 to save once per epoch instead.
 
 set -x
 
@@ -26,7 +27,7 @@ LOG_VAL_GENERATIONS=30
 VAL_SAMPLES_PER_PROMPT=1
 
 # ~1 epoch with 3 000 train rows and batch_size=32
-SAVE_FREQ=94
+SAVE_FREQ=32
 # ---------------------------------------------------------------------------
 
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
@@ -55,7 +56,7 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${HOME}/data/big6/test.parquet" \
     data.train_batch_size=${TRAIN_BATCH_SIZE} \
     data.max_prompt_length=512 \
-    data.max_response_length=2048 \
+    data.max_response_length=4096 \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.shuffle=True \
@@ -102,5 +103,5 @@ python3 -m verl.trainer.main_ppo \
     trainer.nnodes=1 \
     trainer.save_freq=${SAVE_FREQ} \
     trainer.test_freq=10 \
-    trainer.total_epochs=2 \
+    trainer.total_epochs=1 \
     2>&1 | tee "${train_dir}/train.log"
