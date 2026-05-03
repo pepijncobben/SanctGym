@@ -107,3 +107,7 @@ python3 -m verl.trainer.main_ppo \
     trainer.test_freq=10 \
     trainer.total_epochs=1 \
     2>&1 | tee "${train_dir}/train.log"
+
+python3 scripts/report_big6_run.py \
+    --run_dir "${train_dir}" \
+    2>&1 | tee "${analysis_dir}/analysis.log"
