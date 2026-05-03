@@ -1,0 +1,4 @@
+interaction:
+  - name: "itbig6"
+    class_name: "verl.interactions.itbig6_interaction.ItBig6Interaction"
+    config: {}
