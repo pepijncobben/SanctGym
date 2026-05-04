@@ -16,6 +16,13 @@
 
 set -x
 
+# Ray changes CUDA_VISIBLE_DEVICES inside already-running worker processes, which corrupts
+# the CUDA context (initialized at import time). This pair tells Ray to leave
+# CUDA_VISIBLE_DEVICES alone; verl's initialize_global_process_group_ray then calls
+# torch.cuda.set_device(rank) so each worker picks the right GPU.
+export RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1
+export CUDA_VISIBLE_DEVICES=0,1
+
 # ---------------------------------------------------------------------------
 # Scale-up knobs
 # ---------------------------------------------------------------------------
