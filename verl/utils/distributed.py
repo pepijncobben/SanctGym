@@ -74,10 +74,7 @@ def destroy_global_process_group():
 
 
 def initialize_global_process_group_ray(timeout_second=None, backend=None):
-    # In the default Ray environment LOCAL_RANK is always zero because Ray restricts
-    # each worker to one GPU via CUDA_VISIBLE_DEVICES.
-    # When RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1, Ray leaves CUDA_VISIBLE_DEVICES
-    # alone (all GPUs remain visible) so we must select the right device by rank ourselves.
+    # in current ray environment, LOCAL_RANK is always zero.
 
     import torch.distributed
 
@@ -86,11 +83,6 @@ def initialize_global_process_group_ray(timeout_second=None, backend=None):
     if not torch.distributed.is_initialized():
         rank = int(os.environ.get("RANK", 0))
         world_size = int(os.environ.get("WORLD_SIZE", 1))
-        if os.environ.get("RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES"):
-            import torch
-
-            if torch.cuda.is_available() and rank < torch.cuda.device_count():
-                torch.cuda.set_device(rank)
         torch.distributed.init_process_group(
             backend=backend,
             rank=rank,

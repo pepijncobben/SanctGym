@@ -43,7 +43,23 @@ def is_torch_npu_available(check_device=True) -> bool:
         return False
 
 
-is_cuda_available = torch.cuda.is_available()
+# Detect GPU presence via NVML instead of torch.cuda.is_available().
+# torch.cuda.is_available() initialises the CUDA runtime at import time.
+# Ray worker processes are reused from a pool: they start before GPU assignment,
+# and Ray later calls os.environ["CUDA_VISIBLE_DEVICES"] = "X" inside the running
+# process.  That change corrupts an already-initialised CUDA context, causing
+# cudaErrorUnknown on every subsequent CUDA call.  NVML talks directly to the
+# NVIDIA driver without touching the CUDA runtime, so it is safe to call here.
+try:
+    import pynvml as _pynvml
+
+    _pynvml.nvmlInit()
+    _gpu_count = _pynvml.nvmlDeviceGetCount()
+    _pynvml.nvmlShutdown()
+    is_cuda_available: bool = _gpu_count > 0
+except Exception:
+    # pynvml unavailable (CPU-only machine or non-NVIDIA hardware); fall back.
+    is_cuda_available: bool = torch.cuda.is_available()
 is_npu_available = is_torch_npu_available()
 
 
