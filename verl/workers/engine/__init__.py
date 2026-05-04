@@ -39,32 +39,19 @@ except ImportError:
 
 # Mindspeed must be imported before Megatron to ensure the related monkey patches take effect as expected.
 #
-# transformer_engine (a transitive dependency of both) probes torch.cuda.is_available() and
-# get_device_compute_capability() at module level.  That call initialises the CUDA runtime in
-# the importing process.  Ray later writes CUDA_VISIBLE_DEVICES into already-running worker
-# processes to assign GPU resources, which corrupts an already-initialised CUDA context and
-# causes cudaErrorUnknown on every subsequent call.
-#
-# Workaround: hide all GPUs during these imports by setting CUDA_VISIBLE_DEVICES="" so that
-# torch.cuda.is_available() returns False and the probe short-circuits before any runtime init.
-import os as _os
-
-_saved_cvd = _os.environ.get("CUDA_VISIBLE_DEVICES")
-_os.environ["CUDA_VISIBLE_DEVICES"] = ""
+# transformer_engine (a transitive dep of both) probes torch.cuda.is_available() at module level,
+# which can initialise the CUDA runtime.  On strict CUDA drivers (12.9+) this conflicts with Ray's
+# GPU assignment model, which sets CUDA_VISIBLE_DEVICES inside already-running worker processes.
+# Use RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1 in the launch environment so Ray never changes
+# CUDA_VISIBLE_DEVICES after the runtime is initialised; verl's Worker._setup_env_cuda_visible_devices
+# handles per-worker device selection via get_accelerator_ids()["GPU"][0] + set_device(local_rank).
 try:
     from .mindspeed import MindspeedEngineWithLMHead
 
     __all__ += ["MindspeedEngineWithLMHead"]
 except Exception:
     MindspeedEngineWithLMHead = None
-finally:
-    if _saved_cvd is None:
-        _os.environ.pop("CUDA_VISIBLE_DEVICES", None)
-    else:
-        _os.environ["CUDA_VISIBLE_DEVICES"] = _saved_cvd
 
-_saved_cvd = _os.environ.get("CUDA_VISIBLE_DEVICES")
-_os.environ["CUDA_VISIBLE_DEVICES"] = ""
 try:
     from .megatron import MegatronEngine, MegatronEngineWithLMHead
 
@@ -72,10 +59,3 @@ try:
 except Exception:
     MegatronEngine = None
     MegatronEngineWithLMHead = None
-finally:
-    if _saved_cvd is None:
-        _os.environ.pop("CUDA_VISIBLE_DEVICES", None)
-    else:
-        _os.environ["CUDA_VISIBLE_DEVICES"] = _saved_cvd
-
-del _os, _saved_cvd

@@ -17,6 +17,19 @@
 set -x
 
 # ---------------------------------------------------------------------------
+# CUDA / Ray initialisation fix (required on CUDA 12.9+ / A100 SXM4 pods)
+#
+# Ray assigns GPUs by writing CUDA_VISIBLE_DEVICES inside already-running worker
+# processes.  On strict CUDA drivers this corrupts an already-initialised CUDA
+# context (cudaErrorUnknown).  NOSET=1 tells Ray to skip that write; verl's
+# Worker._setup_env_cuda_visible_devices() calls set_device(local_rank) instead,
+# which is safe after CUDA is already initialised.
+# We pre-set CUDA_VISIBLE_DEVICES here so all workers inherit the full GPU list
+# at startup; individual device selection happens inside each worker via set_device.
+# ---------------------------------------------------------------------------
+export RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1
+
+# ---------------------------------------------------------------------------
 # Scale-up knobs
 # ---------------------------------------------------------------------------
 N_GPUS=2
@@ -27,6 +40,10 @@ VAL_SAMPLES_PER_PROMPT=1
 
 SAVE_FREQ=32
 # ---------------------------------------------------------------------------
+
+# Expose all N_GPUS GPUs to every worker process at startup (NOSET mode: Ray
+# does not change this after init; set_device selects per-worker device instead).
+export CUDA_VISIBLE_DEVICES=$(python3 -c "print(','.join(map(str, range(${N_GPUS}))))")
 
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
 project_name=itbig6
