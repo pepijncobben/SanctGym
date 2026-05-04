@@ -17,6 +17,23 @@
 set -x
 
 # ---------------------------------------------------------------------------
+# CUDA / Ray initialisation fix (required on CUDA 12.9+ / A100 SXM4 pods)
+#
+# transformer_engine (a transitive dep of megatron-core) calls
+# torch.cuda.is_available() at module import time, which touches the CUDA
+# runtime at the C++ level without setting Python's torch.cuda._initialized
+# flag.  When Ray later writes CUDA_VISIBLE_DEVICES into the same worker
+# process to assign a GPU, the CUDA runtime sees the device set has changed
+# and returns cudaErrorUnknown on every subsequent call.
+#
+# Fix: remove transformer_engine so the megatron import fails fast
+# (ModuleNotFoundError, caught by "except Exception" in engine/__init__.py)
+# with zero CUDA side-effects.  We don't use Megatron-style parallelism;
+# the FSDP2 engine path is unaffected.
+# ---------------------------------------------------------------------------
+pip uninstall -y transformer-engine megatron-core 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
 # Scale-up knobs
 # ---------------------------------------------------------------------------
 N_GPUS=2
