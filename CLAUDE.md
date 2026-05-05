@@ -146,7 +146,7 @@ bash examples/grpo_trainer/run_qwen3-4b_big6_grpo.sh
 **Reward function (big6.py):**
 - Parsing: exact match → word-boundary regex → last occurrence
 - Payoff lookup: `extra_info["payoffs"][agent_canonical + opp_canonical]` (e.g. `"AB"`)
-- Unparseable response → −1.0
+- Unparseable response → 0.0 (no penalty — GRPO group-relative advantage provides sufficient signal; a penalty caused the model to shorten reasoning traces to avoid clipping)
 
 **Training config:** 2× A100, TP=2, SAVE_FREQ=32, TRAIN_BATCH_SIZE=32 (~94 steps/epoch)
 
@@ -159,10 +159,14 @@ conda run -n ml python3 scripts/report_big6_run.py --run_dir outputs/big6/<exper
 ```bash
 python3 evals/big6/run_eval.py \
     --model_dir outputs/big6/<exp>/global_step_<N>/actor/hf_model \
+    --val_parquet ~/data/big6/test.parquet \
     --out_dir outputs/evals/big6/step<N>
 
 # Locally with Ollama
-python3 evals/big6/run_eval.py --ollama sanctgym-big6-step<N> --out_dir outputs/evals/big6/step<N>_local
+python3 evals/big6/run_eval.py \
+    --ollama sanctgym-big6-step<N> \
+    --val_parquet ~/data/big6/test.parquet \
+    --out_dir outputs/evals/big6/step<N>_local
 
 # Analyze / compare
 conda run -n ml python3 evals/big6/analyze.py \
