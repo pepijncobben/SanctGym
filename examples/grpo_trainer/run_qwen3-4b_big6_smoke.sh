@@ -13,12 +13,16 @@
 #   bash examples/grpo_trainer/run_qwen3-4b_big6_smoke.sh
 #
 # Differences from the full run:
-#   - Tiny dataset (192 train / 72 val rows) → 6 steps total
+#   - Tiny dataset (32 train / 12 val rows) → 1 step total
 #   - rollout.n=4 instead of 8
 #   - max_response_length=2048 instead of 4096
 #   - Checkpointing and validation disabled (save_freq/test_freq=999)
 
 set -x
+
+pip uninstall -y transformer-engine megatron-core 2>/dev/null || true
+
+unset CUDA_VISIBLE_DEVICES
 
 N_GPUS=2
 TP_SIZE=2
@@ -30,6 +34,12 @@ train_dir=outputs/${project_name}/${experiment_name}
 mkdir -p "${train_dir}"
 
 export VERL_FILE_LOGGER_PATH="${train_dir}/metrics.jsonl"
+
+if [[ -n "${WANDB_API_KEY:-}" ]]; then
+    TRAINER_LOGGER='["console","file","wandb"]'
+else
+    TRAINER_LOGGER='["console","file"]'
+fi
 
 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo \
@@ -76,7 +86,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.ref.log_prob_use_dynamic_bsz=True \
     trainer.use_legacy_worker_impl=disable \
     trainer.critic_warmup=0 \
-    trainer.logger='["console","file"]' \
+    trainer.logger="${TRAINER_LOGGER}" \
     trainer.project_name="${project_name}" \
     trainer.experiment_name="${experiment_name}" \
     trainer.default_local_dir="${train_dir}" \
