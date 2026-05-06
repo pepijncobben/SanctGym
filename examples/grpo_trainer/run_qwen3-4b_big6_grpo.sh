@@ -111,3 +111,8 @@ python3 -m verl.trainer.main_ppo \
 python3 scripts/report_big6_run.py \
     --run_dir "${train_dir}" \
     2>&1 | tee "${analysis_dir}/analysis.log"
+
+if [[ -n "${RUNPOD_POD_ID:-}" ]]; then
+    echo "Training complete. Stopping pod ${RUNPOD_POD_ID}..."
+    runpodctl stop pod "${RUNPOD_POD_ID}"
+fi
