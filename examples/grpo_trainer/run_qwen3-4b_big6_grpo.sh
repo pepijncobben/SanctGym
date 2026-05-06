@@ -112,6 +112,29 @@ python3 scripts/report_big6_run.py \
     --run_dir "${train_dir}" \
     2>&1 | tee "${analysis_dir}/analysis.log"
 
+if [[ -n "${WANDB_API_KEY:-}" ]]; then
+    python3 - <<PYEOF
+import wandb
+
+api = wandb.Api()
+# Find the training run by name and resume it to attach the artifact
+runs = api.runs("${project_name}", filters={"display_name": "${experiment_name}"})
+run_id = runs[0].id if runs else None
+
+run = wandb.init(
+    project="${project_name}",
+    name="${experiment_name}",
+    id=run_id,
+    resume="must" if run_id else "never",
+)
+artifact = wandb.Artifact("${experiment_name}-analysis", type="report")
+artifact.add_dir("${analysis_dir}")
+run.log_artifact(artifact)
+wandb.finish()
+print(f"W&B artifact uploaded to run {run_id}.")
+PYEOF
+fi
+
 if [[ -n "${RUNPOD_POD_ID:-}" ]]; then
     echo "Training complete. Stopping pod ${RUNPOD_POD_ID}..."
     runpodctl stop pod "${RUNPOD_POD_ID}"
