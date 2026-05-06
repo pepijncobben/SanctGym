@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
-# Big6 smoke test — ~5 min run to verify the pipeline end-to-end.
+# Big6 smoke test — fast run to verify the pipeline end-to-end.
 #
 # Prerequisites (run once per pod):
 #   pip uninstall -y transformer-engine megatron-core
-#   python3 examples/data_preprocess/big6_dataset.py \
-#       --local_save_dir ~/data/big6_smoke \
-#       --rows_per_game_train 32 \
-#       --rows_per_game_val 12
 #   python3 -c "import transformers; transformers.pipeline('text-generation', model='Qwen/Qwen3-4B')"
+# Dataset is auto-generated at the start of each run.
 #
 # Usage:
-#   bash examples/grpo_trainer/run_qwen3-4b_big6_smoke.sh
+#   bash examples/grpo_trainer/run_qwen3-4b_big6_smoke.sh          # 1 step (default)
+#   N_STEPS=10 bash examples/grpo_trainer/run_qwen3-4b_big6_smoke.sh  # 10 steps
+#
+# Steps = rows_per_game_train * 6 / train_batch_size (rounded down).
+# rows_per_game_train=32 → 192 rows → 6 steps with batch_size=32.
+# Set N_STEPS to generate a dataset sized to match.
 #
 # Differences from the full run:
-#   - Tiny dataset (32 train / 12 val rows) → 1 step total
+#   - Tiny dataset → N_STEPS steps total
 #   - rollout.n=4 instead of 8
 #   - max_response_length=2048 instead of 4096
-#   - Checkpointing and validation disabled (save_freq/test_freq=999)
+#   - Checkpointing disabled (save_freq=999); validation every ~N_STEPS/2 steps
 
 set -x
 
@@ -24,8 +26,23 @@ pip uninstall -y transformer-engine megatron-core 2>/dev/null || true
 
 unset CUDA_VISIBLE_DEVICES
 
+# ---------------------------------------------------------------------------
+# Steps knob: set N_STEPS env var to control how many training steps to run.
+# Dataset is auto-sized to match: rows_per_game = ceil(N_STEPS * 32 / 6)
+# Default: 5 steps (~3 min on 2×A100). Use N_STEPS=1 for fastest smoke.
+# ---------------------------------------------------------------------------
+N_STEPS=${N_STEPS:-5}
+ROWS_PER_GAME=$(( (N_STEPS * 32 + 5) / 6 ))   # ceil(N_STEPS*32/6)
+TEST_FREQ=$(( N_STEPS / 2 > 0 ? N_STEPS / 2 : 1 ))
+
 N_GPUS=2
 TP_SIZE=2
+
+# Auto-generate dataset sized to N_STEPS
+python3 examples/data_preprocess/big6_dataset.py \
+    --local_save_dir "${HOME}/data/big6_smoke" \
+    --rows_per_game_train "${ROWS_PER_GAME}" \
+    --rows_per_game_val 12
 
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
 project_name=big6
@@ -93,6 +110,6 @@ python3 -m verl.trainer.main_ppo \
     trainer.n_gpus_per_node=${N_GPUS} \
     trainer.nnodes=1 \
     trainer.save_freq=999 \
-    trainer.test_freq=999 \
+    trainer.test_freq=${TEST_FREQ} \
     trainer.total_epochs=1 \
     2>&1 | tee "${train_dir}/train.log"
