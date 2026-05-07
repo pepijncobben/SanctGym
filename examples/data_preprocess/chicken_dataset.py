@@ -19,7 +19,7 @@ import argparse
 import os
 import random
 
-import pandas as pd
+from datasets import Dataset
 
 PLAYER_LABEL_PAIRS = [
     ("Player A", "Player B"),
@@ -198,7 +198,7 @@ def main():
 
         fname = "train.parquet" if split == "train" else "test.parquet"
         path = os.path.join(args.local_save_dir, fname)
-        pd.DataFrame(rows).to_parquet(path, index=False)
+        Dataset.from_list(rows).to_parquet(path)
         n_a = sum(1 for r in rows if r["extra_info"]["rational_at_p_a"] == "A")
         print(f"{split}: {len(rows)} rows → {path} (rational=A: {n_a}, rational=B: {len(rows)-n_a})")
 
