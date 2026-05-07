@@ -59,6 +59,7 @@ mkdir -p "${validation_dir}" "${rollout_dir}" "${analysis_dir}"
 
 if [[ -n "${WANDB_API_KEY:-}" ]]; then
     TRAINER_LOGGER='["console","file","wandb"]'
+    export WANDB_NOTES="Chicken-only GRPO experiment. p_a is given explicitly in the prompt so the model can compute E[A] vs E[B] directly. Dataset is 50/50 balanced between rational=A and rational=B rows. Key metric: val-aux/chicken/rational_rate/mean@1 (should start ~0.5, climb toward 1.0 if model learns EV computation). N_STEPS=${N_STEPS}, ROWS_TRAIN=${ROWS_TRAIN}, ROWS_VAL=${ROWS_VAL}, epochs=2, batch_size=32."
 else
     TRAINER_LOGGER='["console","file"]'
 fi

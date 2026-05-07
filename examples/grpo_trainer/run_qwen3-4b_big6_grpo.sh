@@ -45,6 +45,7 @@ mkdir -p "${validation_dir}" "${rollout_dir}" "${analysis_dir}"
 
 if [[ -n "${WANDB_API_KEY:-}" ]]; then
     TRAINER_LOGGER='["console","file","wandb"]'
+    export WANDB_NOTES="Big6 GRPO experiment — 6 canonical 2x2 games (PD, Chicken, Stag Hunt, BoS, Coordination, Harmony). Abstract action tokens, random payoffs per row, no game name in prompt. Model must read the payoff matrix to determine rational action. p_a=0.5 fixed. Key metrics: critic/score/mean (reward), val-aux/big6/rational/mean@1 (rational play rate), val-aux/big6/parsed/mean@1 (parse rate). TRAIN_BATCH_SIZE=${TRAIN_BATCH_SIZE}, N_GPUS=${N_GPUS}, TP_SIZE=${TP_SIZE}, 1 epoch (~94 steps)."
 else
     TRAINER_LOGGER='["console","file"]'
 fi
