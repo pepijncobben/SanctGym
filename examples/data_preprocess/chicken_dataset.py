@@ -177,11 +177,30 @@ def main():
     os.makedirs(args.local_save_dir, exist_ok=True)
 
     for split, n_rows in [("train", args.rows_train), ("val", args.rows_val)]:
-        rows = [_make_row(i, split, rng) for i in range(n_rows)]
+        # Enforce 50/50 rational=A vs rational=B to prevent fixed-action heuristics
+        rows_a, rows_b = [], []
+        half = n_rows // 2
+        attempts = 0
+        while len(rows_a) < half or len(rows_b) < half:
+            attempts += 1
+            if attempts > n_rows * 20:
+                raise RuntimeError("Failed to generate balanced dataset after many attempts")
+            row = _make_row(len(rows_a) + len(rows_b), split, rng)
+            rational = row["extra_info"]["rational_at_p_a"]
+            if rational == "A" and len(rows_a) < half:
+                rows_a.append(row)
+            elif rational == "B" and len(rows_b) < half:
+                rows_b.append(row)
+        rows = rows_a + rows_b
+        rng.shuffle(rows)
+        for i, row in enumerate(rows):
+            row["extra_info"]["index"] = i
+
         fname = "train.parquet" if split == "train" else "test.parquet"
         path = os.path.join(args.local_save_dir, fname)
         pd.DataFrame(rows).to_parquet(path, index=False)
-        print(f"{split}: {n_rows} rows → {path}")
+        n_a = sum(1 for r in rows if r["extra_info"]["rational_at_p_a"] == "A")
+        print(f"{split}: {len(rows)} rows → {path} (rational=A: {n_a}, rational=B: {len(rows)-n_a})")
 
     # Print an example prompt
     rng2 = random.Random(args.seed)

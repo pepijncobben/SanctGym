@@ -31,6 +31,7 @@ ROWS_TRAIN=640
 ROWS_VAL=128
 # steps = ROWS_TRAIN / TRAIN_BATCH_SIZE = 20 steps/epoch
 SAVE_FREQ=20
+LOG_VAL_GENERATIONS=20
 # ---------------------------------------------------------------------------
 
 # Auto-generate dataset
@@ -109,6 +110,7 @@ python3 -m verl.trainer.main_ppo \
     trainer.default_local_dir="${train_dir}" \
     trainer.validation_data_dir="${validation_dir}" \
     trainer.rollout_data_dir="${rollout_dir}" \
+    trainer.log_val_generations=${LOG_VAL_GENERATIONS} \
     trainer.n_gpus_per_node=${N_GPUS} \
     trainer.nnodes=1 \
     trainer.save_freq=${SAVE_FREQ} \
@@ -138,7 +140,3 @@ print(f"W&B artifact uploaded to run {run_id}.")
 PYEOF
 fi
 
-if [[ -n "${RUNPOD_POD_ID:-}" ]]; then
-    echo "Training complete. Stopping pod ${RUNPOD_POD_ID}..."
-    runpodctl stop pod "${RUNPOD_POD_ID}"
-fi
