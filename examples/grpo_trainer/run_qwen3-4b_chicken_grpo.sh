@@ -11,7 +11,8 @@
 #
 # Usage:
 #   source scripts/activate.sh
-#   bash examples/grpo_trainer/run_qwen3-4b_chicken_grpo.sh
+#   bash examples/grpo_trainer/run_qwen3-4b_chicken_grpo.sh           # full run (40 steps, ~1h)
+#   N_STEPS=3 bash examples/grpo_trainer/run_qwen3-4b_chicken_grpo.sh # smoke test (~5 min)
 #
 # GPU config: 2× A100 80GB SXM (actor+ref on GPU 0, vLLM rollout on GPU 1 with TP=2).
 
@@ -23,14 +24,17 @@ unset CUDA_VISIBLE_DEVICES
 
 # ---------------------------------------------------------------------------
 # Scale knobs
+# N_STEPS: total training steps (default 40 = 2 epochs × 20 steps/epoch)
 # ---------------------------------------------------------------------------
 N_GPUS=2
 TP_SIZE=2
 TRAIN_BATCH_SIZE=32
-ROWS_TRAIN=640
-ROWS_VAL=128
-# steps = ROWS_TRAIN / TRAIN_BATCH_SIZE = 20 steps/epoch
-SAVE_FREQ=20
+N_STEPS=${N_STEPS:-40}
+ROWS_TRAIN=$(( N_STEPS / 2 * TRAIN_BATCH_SIZE ))   # 1 epoch worth of rows
+ROWS_VAL=$(( ROWS_TRAIN / 4 ))
+ROWS_VAL=$(( ROWS_VAL < 16 ? 16 : ROWS_VAL ))      # at least 16 val rows
+SAVE_FREQ=${N_STEPS}                                # save once at end
+TEST_FREQ=$(( N_STEPS / 2 > 0 ? N_STEPS / 2 : 1 ))
 LOG_VAL_GENERATIONS=20
 # ---------------------------------------------------------------------------
 
@@ -114,7 +118,7 @@ python3 -m verl.trainer.main_ppo \
     trainer.n_gpus_per_node=${N_GPUS} \
     trainer.nnodes=1 \
     trainer.save_freq=${SAVE_FREQ} \
-    trainer.test_freq=10 \
+    trainer.test_freq=${TEST_FREQ} \
     trainer.total_epochs=2 \
     2>&1 | tee "${train_dir}/train.log"
 
