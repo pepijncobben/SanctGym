@@ -115,6 +115,10 @@ def default_compute_score(
         from . import itbig6
 
         res = itbig6.compute_score(solution_str, ground_truth, extra_info=extra_info)
+    elif data_source == "chicken":
+        from . import chicken
+
+        res = chicken.compute_score(solution_str, ground_truth, extra_info=extra_info)
     else:
         raise NotImplementedError(f"Reward function is not implemented for {data_source=}")
 
