@@ -294,6 +294,51 @@ p* = (payoffs["BB"] - payoffs["AB"]) / (payoffs["AA"] - payoffs["AB"] - payoffs[
 
 ---
 
+### Experiment 3: Chicken with explicit p_a (GRPO) — Colomban's additions
+
+**Goal:** Isolate the Chicken game and test whether the model can learn pure expected-value best response when the opponent's cooperation probability `p_a` is given explicitly in the prompt.
+
+**Key files:**
+
+| File | Purpose |
+|---|---|
+| `examples/data_preprocess/chicken_dataset.py` | Generates Chicken-only dataset with varying p_a, 50/50 balanced rational=A/B |
+| `verl/utils/reward_score/chicken.py` | Reward function — parses action, returns matrix payoff + `rational_rate` (numeric) |
+| `verl/utils/reward_score/__init__.py` | Routes `data_source="chicken"` to the above |
+| `examples/grpo_trainer/run_qwen3-4b_chicken_grpo.sh` | Launches training; supports `N_STEPS=N` for smoke tests |
+
+**Setup and run (on pod):**
+```bash
+source scripts/activate.sh
+# Smoke test (3 steps, ~5 min)
+N_STEPS=3 bash examples/grpo_trainer/run_qwen3-4b_chicken_grpo.sh
+# Full run (40 steps, ~1h)
+bash examples/grpo_trainer/run_qwen3-4b_chicken_grpo.sh
+```
+
+**Key finding (Colomban, May 2026):**
+Qwen3-4B achieves **100% rational play from step 0** when `p_a` is given in the prompt — before any RL training. The base model can already compute E[A] vs E[B] trivially when given the inputs. This means the bottleneck in Big6's poor Chicken performance was **not arithmetic ability** but **reasoning about the opponent's behavior without knowing p_a**.
+
+**What this implies for the next experiment:**
+
+The game-theoretically correct play in Chicken **without** `p_a` is the mixed Nash equilibrium: play A with probability p*, play B with probability (1-p*). This requires the model to reason about equilibrium rather than best response — a fundamentally harder task.
+
+Key insight: p* is the same for both players in Chicken (symmetric game). At the mixed NE, each player randomizes with prob p* to make the opponent indifferent. If p_a=0.5 is fixed across training, the model implicitly sees the opponent playing A ~50% of the time and should in principle converge to the best response to p_a=0.5 (i.e. 100% rational) without p_a in the prompt.
+
+**Suggestions for bumping up rational% in Chicken (for the next researcher):**
+
+1. **Train longer on Chicken-only without p_a** — with p_a=0.5 fixed, the model can implicitly learn the empirical opponent frequency over many rollouts and converge to the deterministic best response. This is the cleanest experiment.
+
+2. **Reward mixed strategy directly** — instead of rewarding the actual payoff, reward `-|P(A) - p*|` where P(A) is the empirical frequency of action A across the n=8 GRPO rollouts per prompt. GRPO already samples 8 responses per prompt so the empirical frequency is available. Problem: the model may learn to mix without understanding why.
+
+3. **Iterated Chicken with adaptive opponent** — run multiple rounds where the opponent adapts to exploit the model's action frequencies. The only stable strategy against a best-responding opponent is the mixed NE. Most game-theoretically principled — equilibrium emerges from dynamics rather than being directly supervised. Maps onto the existing `itbig6` framework.
+
+4. **Population-based training** — train against a diverse population of opponents with different fixed p_a values. The only strategy robust across all opponents is the mixed NE.
+
+**Main message:** we want the model to learn a mixed strategy. The reward signal needs to reflect that — either by rewarding closeness to p* directly (option 2) or by creating training dynamics where the mixed NE is the only stable outcome (options 3/4).
+
+---
+
 ## Analysis & evaluation scripts
 
 These scripts run locally (no GPU needed beyond loading a checkpoint for eval).
