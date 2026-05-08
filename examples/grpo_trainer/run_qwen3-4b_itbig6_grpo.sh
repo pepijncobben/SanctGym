@@ -72,7 +72,7 @@ python3 -m verl.trainer.main_ppo \
     data.max_response_length=16384 \
     data.return_raw_chat=True \
     data.filter_overlong_prompts=True \
-    data.truncation='error' \
+    data.truncation='right' \
     data.shuffle=True \
     actor_rollout_ref.model.path=Qwen/Qwen3-4B \
     actor_rollout_ref.model.use_remove_padding=True \
