@@ -14,7 +14,8 @@ logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
 class ItBig6Interaction(BaseInteraction):
     """Iterated Big6: repeated 2×2 game against a rule-based opponent.
 
-    Supported opponents: always_a, always_b, tit_for_tat, grim_trigger.
+    Supported opponents: always_a, always_b, tit_for_tat, grim_trigger,
+    best_responder.
     Stopping: geometric (continue with probability delta each round), hard cap at max_rounds.
     Round payoffs accumulate in turn_scores; compute_score sums them.
     """
@@ -48,6 +49,7 @@ class ItBig6Interaction(BaseInteraction):
             "tok_a": action_a_token,
             "tok_b": action_b_token,
             "payoffs": payoffs or {},
+            "opp_payoffs": opp_payoffs or {},
             "game": game,
             "history": [],       # list of (agent_canonical_or_None, opp_canonical)
             "grimmed": False,    # grim trigger activated flag
@@ -55,6 +57,52 @@ class ItBig6Interaction(BaseInteraction):
             "round_num": 0,
         }
         return instance_id
+
+    @staticmethod
+    def _best_responder_action(state: dict) -> str:
+        """Best-response opponent.
+
+        Plays the action that maximises the opponent's expected payoff against
+        the agent's empirical action frequency in this episode, smoothed with a
+        Beta(1, 1) (Laplace) prior. The prior makes round 1 well-defined
+        (uniform belief over agent's strategy) without a special case, and
+        keeps the BR continuous in the early rounds when counts are tiny.
+
+        Why Laplace smoothing rather than plain frequencies:
+        with raw counts, the round-1 BR would be undefined (0/0); using a fixed
+        round-1 default (e.g. always A) creates a gameable artifact the agent
+        can exploit. The Beta(1,1) prior gives a principled, prior-uniform
+        starting point that converges to the empirical frequency as evidence
+        accumulates.
+
+        Why deterministic + random tie-break (rather than ε-greedy):
+        the equilibrium pressure should come from the agent learning that no
+        pure strategy is exploitable against an adaptive opponent. Adding ε
+        noise on the opponent side dilutes this signal. Random tie-breaking
+        is only used when the two actions are *exactly* equal in expectation
+        (rare given integer payoff sampling); it preserves the mixed-NE
+        fixed-point property where the opponent is indifferent and the agent's
+        own randomization is what makes it a stable equilibrium.
+
+        Note on payoff key convention: ``opp_payoffs`` is indexed by
+        (agent_action + opponent_action), the same as ``payoffs``. So
+        E[opp plays X | agent's mix π_A]
+          = π_A · opp_payoffs["A"+X] + (1 − π_A) · opp_payoffs["B"+X].
+        """
+        opp_payoffs = state["opp_payoffs"]
+        agent_actions = [a for a, _ in state["history"] if a in ("A", "B")]
+        count_a = sum(1 for a in agent_actions if a == "A")
+        n = len(agent_actions)
+        # Beta(1, 1) Laplace prior: uniform over agent's mix at round 1.
+        f_a = (count_a + 1) / (n + 2)
+        f_b = 1.0 - f_a
+        e_play_a = f_a * opp_payoffs.get("AA", 0.0) + f_b * opp_payoffs.get("BA", 0.0)
+        e_play_b = f_a * opp_payoffs.get("AB", 0.0) + f_b * opp_payoffs.get("BB", 0.0)
+        if e_play_a > e_play_b:
+            return "A"
+        if e_play_b > e_play_a:
+            return "B"
+        return state["rng"].choice(["A", "B"])
 
     def _opponent_action(self, state: dict) -> str:
         """Return opponent's canonical action ("A" or "B") for the current round."""
@@ -75,6 +123,8 @@ class ItBig6Interaction(BaseInteraction):
                 state["grimmed"] = True
                 return "B"
             return "A"
+        if opp == "best_responder":
+            return self._best_responder_action(state)
         raise ValueError(f"Unknown opponent: {opp!r}")
 
     async def generate_response(

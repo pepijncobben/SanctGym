@@ -5,16 +5,31 @@ Each row is one episode.  The model plays a repeated 2×2 game against a fixed o
 (strategy revealed only through play, not in the prompt) until the game ends geometrically.
 
 Opponents available (select via --opponents):
-  tit_for_tat    — Cooperate on round 1, then mirror the agent's last action.
-  grim_trigger   — Cooperate until the agent ever defects, then defect forever.
-  always_a       — Always play canonical A.
-  always_b       — Always play canonical B.
+  tit_for_tat     — Cooperate on round 1, then mirror the agent's last action.
+  grim_trigger    — Cooperate until the agent ever defects, then defect forever.
+  always_a        — Always play canonical A.
+  always_b        — Always play canonical B.
+  best_responder  — Each round, plays best response to the agent's empirical
+                    action frequency this episode (Laplace-smoothed). The mixed
+                    Nash equilibrium is the only stable agent strategy against
+                    this opponent. Used to break the Chicken / Stag Hunt /
+                    coordination non-convergence problem where pure-strategy
+                    GRPO can't reach a mixed equilibrium against fixed opponents.
 
-Dataset size defaults: 200 train + 40 val rows per (game × opponent) combination.
-With 6 games × 4 opponents = 24 combos: 4 800 train / 960 val rows total.
+Dataset size defaults (when ``--opponents`` is left unset): 200 train + 40 val
+rows per (game × opponent) combination across the four legacy opponents
+(tit_for_tat, grim_trigger, always_a, always_b) — 6 games × 4 opponents = 24
+combos = 4 800 train / 960 val rows total. ``best_responder`` is opt-in to keep
+this default backward-compatible with prior runs.
 
 Usage:
+    # Legacy default (no best_responder):
     python examples/data_preprocess/itbig6_dataset.py --local_save_dir ~/data/itbig6
+    # Best-responder only (e.g. for Chicken non-convergence study):
+    python examples/data_preprocess/itbig6_dataset.py \\
+        --local_save_dir ~/data/itbig6_br \\
+        --opponents best_responder
+    # Subset:
     python examples/data_preprocess/itbig6_dataset.py \\
         --local_save_dir ~/data/itbig6 \\
         --opponents tit_for_tat always_b \\
@@ -40,7 +55,11 @@ from examples.data_preprocess.big6_dataset import (
 )
 
 DATA_SOURCE = "itbig6"
+# Legacy default kept stable so existing `--opponents` defaults reproduce prior
+# runs row-for-row. ``best_responder`` is included in OPPONENTS_ALL (and thus
+# accepted by --opponents) but excluded from the default list.
 OPPONENTS = ["tit_for_tat", "grim_trigger", "always_a", "always_b"]
+OPPONENTS_ALL = OPPONENTS + ["best_responder"]
 
 
 def _make_prompt(
@@ -141,8 +160,12 @@ if __name__ == "__main__":
     parser.add_argument("--rows_per_combo_val", type=int, default=40,
                         help="Val rows per combo. Default: 40.")
     parser.add_argument("--opponents", nargs="+", default=OPPONENTS,
-                        choices=OPPONENTS,
-                        help="Opponent strategies to include. Default: all four.")
+                        choices=OPPONENTS_ALL,
+                        help="Opponent strategies to include. Default: the four "
+                             "legacy fixed-strategy opponents (tit_for_tat, "
+                             "grim_trigger, always_a, always_b). Pass "
+                             "best_responder to enable adaptive-opponent play "
+                             "(only stable agent strategy is the mixed Nash NE).")
     parser.add_argument("--delta", type=float, default=0.8,
                         help="Continuation probability per round. Default: 0.8.")
     parser.add_argument("--max_rounds", type=int, default=20,
