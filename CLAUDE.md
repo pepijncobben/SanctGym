@@ -304,6 +304,51 @@ conda run -n ml python3 evals/all144/analyze.py \
 
 ---
 
+### Experiment 5: ItAll144 — Iterated All144 vs rule-based opponents (GRPO)
+
+**Goal:** Iterated version of All144. The model plays repeated games against a fixed rule-based opponent across all 144 ordinal game types, learning to adapt strategy based on opponent behaviour (cooperate with TfT, exploit Always-A, etc.).
+
+**Model:** `Qwen/Qwen3-4B` (LoRA rank 32, bf16, 2× A100 SXM4 80GB)
+
+**Key files:**
+
+| File | Purpose |
+|---|---|
+| `examples/data_preprocess/itall144_dataset.py` | Dataset generator |
+| `examples/grpo_trainer/run_qwen3-4b_itall144_grpo.sh` | Launches training |
+| `examples/grpo_trainer/config/itall144_interaction.yaml` | Registers ItAll144Interaction with ToolAgentLoop |
+| `verl/interactions/itall144_interaction.py` | Per-round game logic (identical opponents to ItBig6) |
+| `verl/utils/reward_score/itall144.py` | Sums `turn_scores` from extra_info |
+| `evals/itall144/run_eval.py` | Evaluation runner |
+| `evals/itall144/analyze.py` | Figures + report; supports `--compare_dir` |
+
+**Setup and run (on pod):**
+```bash
+python3 examples/data_preprocess/itall144_dataset.py --local_save_dir ~/data/itall144
+bash examples/grpo_trainer/run_qwen3-4b_itall144_grpo.sh
+```
+
+**Dataset design:**
+- 144 games × 4 opponents = 576 combos
+- 25 train + 5 val rows per combo = 14 400 train / 2 880 val rows total, shuffled
+- `interaction_kwargs` contains: `name`, `game_id`, `dominant_strategy`, `opponent`, `delta`, `max_rounds`, `action_a_token`, `action_b_token`, `payoffs`, `opp_payoffs`
+- Same opponent set as ItBig6: `tit_for_tat`, `grim_trigger`, `always_a`, `always_b`
+
+**Training config:** 2× A100, TP=2, SAVE_FREQ=50, TRAIN_BATCH_SIZE=32 (~450 steps/epoch)
+
+**Eval:**
+```bash
+python3 evals/itall144/run_eval.py \
+    --model_dir outputs/itall144/<exp>/global_step_<N>/actor/hf_model \
+    --val_parquet ~/data/itall144/test.parquet \
+    --out_dir outputs/evals/itall144/step<N>
+
+conda run -n ml python3 evals/itall144/analyze.py \
+    --results_dir outputs/evals/itall144/step<N>
+```
+
+---
+
 ## Analysis & scripts
 
 ### Logging architecture (VeRL stack)

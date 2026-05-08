@@ -1,0 +1,4 @@
+interaction:
+  - name: "itall144"
+    class_name: "verl.interactions.itall144_interaction.ItAll144Interaction"
+    config: {}
