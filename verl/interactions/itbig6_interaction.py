@@ -71,7 +71,7 @@ class ItBig6Interaction(BaseInteraction):
         if opp == "grim_trigger":
             if state["grimmed"]:
                 return "B"
-            if history and history[-1][0] == "B":
+            if any(agent == "B" for agent, _ in history):
                 state["grimmed"] = True
                 return "B"
             return "A"
