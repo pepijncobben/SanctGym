@@ -23,8 +23,8 @@ unset CUDA_VISIBLE_DEVICES
 # ---------------------------------------------------------------------------
 # Scale-up knobs
 # ---------------------------------------------------------------------------
-N_GPUS=2
-TP_SIZE=2
+N_GPUS=4
+TP_SIZE=4
 TRAIN_BATCH_SIZE=32
 LOG_VAL_GENERATIONS=30
 VAL_SAMPLES_PER_PROMPT=1
