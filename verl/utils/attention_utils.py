@@ -18,7 +18,19 @@ _index_first_axis, _pad_input, _rearrange, _unpad_input = None, None, None, None
 
 
 def _get_attention_functions() -> tuple[Callable, Callable, Callable, Callable]:
-    """Dynamically import attention functions based on available hardware."""
+    """Dynamically import attention functions based on available hardware.
+
+    Lookup order:
+      1. NPU build → verl.utils.npu_flash_attn_utils
+      2. flash_attn (preferred CUDA path) → flash_attn.bert_padding
+      3. Fallback → transformers.modeling_flash_attention_utils + einops
+         (used when flash_attn isn't installed, e.g. torch 2.10+cu128 on
+         Blackwell where the wheel doesn't compile against the runtime).
+         transformers' _index_first_axis / _pad_input / _unpad_input are
+         the same utilities verl's own docstrings cite as the post-NPU
+         fallback for newer transformers; behavior matches flash_attn's
+         bert_padding module.
+    """
 
     from verl.utils.device import is_torch_npu_available
 
@@ -27,7 +39,15 @@ def _get_attention_functions() -> tuple[Callable, Callable, Callable, Callable]:
     if is_torch_npu_available(check_device=False):
         from verl.utils.npu_flash_attn_utils import index_first_axis, pad_input, rearrange, unpad_input
     else:
-        from flash_attn.bert_padding import index_first_axis, pad_input, rearrange, unpad_input
+        try:
+            from flash_attn.bert_padding import index_first_axis, pad_input, rearrange, unpad_input
+        except ImportError:
+            from einops import rearrange
+            from transformers.modeling_flash_attention_utils import (
+                _index_first_axis as index_first_axis,
+                _pad_input as pad_input,
+                _unpad_input as unpad_input,
+            )
 
     _index_first_axis, _pad_input, _rearrange, _unpad_input = index_first_axis, pad_input, rearrange, unpad_input
 
