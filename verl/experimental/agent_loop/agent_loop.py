@@ -850,6 +850,7 @@ class AgentLoopWorker:
         extra_fields = {}
         default_extra_keys = {
             "turn_scores",
+            "turn_metrics",
             "tool_rewards",
             "min_global_steps",
             "max_global_steps",

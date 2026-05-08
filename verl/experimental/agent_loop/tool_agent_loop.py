@@ -79,6 +79,7 @@ class AgentData:
         self.response_mask: list[int] = []
         self.response_logprobs: list[float] = []
         self.turn_scores: list[float] = []
+        self.turn_metrics: list[dict] = []
         self.tool_rewards: list[float] = []
         self.user_turns = 0
         self.assistant_turns = 0
@@ -197,7 +198,11 @@ class ToolAgentLoop(AgentLoopBase):
             routed_experts=agent_data.routed_experts,
             extra_fields=agent_data.extra_fields,
         )
-        output.extra_fields.update({"turn_scores": agent_data.turn_scores, "tool_rewards": agent_data.tool_rewards})
+        output.extra_fields.update({
+            "turn_scores": agent_data.turn_scores,
+            "turn_metrics": agent_data.turn_metrics,
+            "tool_rewards": agent_data.tool_rewards,
+        })
         return output
 
     async def _handle_pending_state(self, agent_data: AgentData, sampling_params: dict[str, Any]) -> AgentState:
@@ -398,6 +403,11 @@ class ToolAgentLoop(AgentLoopBase):
 
         if reward is not None:
             agent_data.turn_scores.append(reward)
+        # Surface per-round interaction metrics (agent action, opponent action, etc.)
+        # alongside turn_scores so reward functions can compute per-rollout
+        # behavioural stats (e.g. empirical π_A in iterated games).
+        if metrics:
+            agent_data.turn_metrics.append(metrics)
 
         # Update prompt with user responses (similar to _handle_processing_tools_state)
         response_ids = await self.apply_chat_template(
