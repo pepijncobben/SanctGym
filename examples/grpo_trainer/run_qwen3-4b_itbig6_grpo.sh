@@ -33,21 +33,44 @@ set -x
 # ---------------------------------------------------------------------------
 pip uninstall -y transformer-engine megatron-core 2>/dev/null || true
 
+# Triton/inductor caches off /tmp on hosts where /tmp is mounted noexec
+# (e.g. the personal B200 box). Same hardening as the smoke script.
+export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$HOME/.cache/torchinductor}"
+export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$HOME/.cache/triton}"
+mkdir -p "$TORCHINDUCTOR_CACHE_DIR" "$TRITON_CACHE_DIR"
+
 # ---------------------------------------------------------------------------
 # Scale-up knobs
 # ---------------------------------------------------------------------------
-N_GPUS=2
-TP_SIZE=2
-TRAIN_BATCH_SIZE=32
+N_GPUS=${N_GPUS:-2}
+TP_SIZE=${TP_SIZE:-2}
+TRAIN_BATCH_SIZE=${TRAIN_BATCH_SIZE:-32}
 LOG_VAL_GENERATIONS=30
 VAL_SAMPLES_PER_PROMPT=1
 
-SAVE_FREQ=32
+# Default flash_attention_2 (pod recipe). Set ATTN_IMPL=sdpa on hosts without
+# a flash_attn build (e.g. B200 + torch 2.10+cu128). USE_REMOVE_PADDING=False
+# additionally avoids the verl attention_utils flash_attn import path.
+ATTN_IMPL=${ATTN_IMPL:-flash_attention_2}
+USE_REMOVE_PADDING=${USE_REMOVE_PADDING:-True}
+# ppo_max_token_len_per_gpu must be >= max_seq_len. Multi-turn ItBig6 episodes
+# can exceed the 16384 default; bump to 24576 to give the dynamic-bsz allocator
+# slack for occasional long rollouts.
+PPO_MAX_TOKEN_LEN_PER_GPU=${PPO_MAX_TOKEN_LEN_PER_GPU:-24576}
+
+# Switch dataset path based on opponent set (best_responder gets its own data
+# directory so we don't overwrite the legacy 4-opponent data).
+OPPONENTS_TAG=${OPPONENTS_TAG:-}
+DATA_DIR=${DATA_DIR:-${HOME}/data/itbig6${OPPONENTS_TAG:+_${OPPONENTS_TAG}}}
+
+SAVE_FREQ=${SAVE_FREQ:-32}
+TOTAL_EPOCHS=${TOTAL_EPOCHS:-1}
+TEST_FREQ=${TEST_FREQ:-10}
 # ---------------------------------------------------------------------------
 
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
 project_name=itbig6
-experiment_name=qwen3_4b_grpo_itbig6_${TIMESTAMP}
+experiment_name=qwen3_4b_grpo_itbig6${OPPONENTS_TAG:+_${OPPONENTS_TAG}}_${TIMESTAMP}
 train_dir=outputs/${project_name}/${experiment_name}
 mkdir -p "${train_dir}"
 
@@ -67,8 +90,8 @@ fi
 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo \
     algorithm.use_kl_in_reward=False \
-    data.train_files="${HOME}/data/itbig6/train.parquet" \
-    data.val_files="${HOME}/data/itbig6/test.parquet" \
+    data.train_files="${DATA_DIR}/train.parquet" \
+    data.val_files="${DATA_DIR}/test.parquet" \
     data.train_batch_size=${TRAIN_BATCH_SIZE} \
     data.max_prompt_length=512 \
     data.max_response_length=16384 \
@@ -77,13 +100,15 @@ python3 -m verl.trainer.main_ppo \
     data.truncation='error' \
     data.shuffle=True \
     actor_rollout_ref.model.path=Qwen/Qwen3-4B \
-    actor_rollout_ref.model.use_remove_padding=True \
+    +actor_rollout_ref.model.override_config.attn_implementation=${ATTN_IMPL} \
+    actor_rollout_ref.model.use_remove_padding=${USE_REMOVE_PADDING} \
     actor_rollout_ref.model.enable_gradient_checkpointing=True \
     actor_rollout_ref.model.lora_rank=32 \
     actor_rollout_ref.model.lora_alpha=64 \
     actor_rollout_ref.actor.strategy=fsdp2 \
     actor_rollout_ref.actor.optim.lr=1e-5 \
     actor_rollout_ref.actor.use_dynamic_bsz=True \
+    actor_rollout_ref.actor.ppo_max_token_len_per_gpu=${PPO_MAX_TOKEN_LEN_PER_GPU} \
     actor_rollout_ref.actor.ppo_mini_batch_size=${TRAIN_BATCH_SIZE} \
     actor_rollout_ref.actor.use_kl_loss=True \
     actor_rollout_ref.actor.kl_loss_coef=0.001 \
@@ -125,6 +150,6 @@ python3 -m verl.trainer.main_ppo \
     trainer.n_gpus_per_node=${N_GPUS} \
     trainer.nnodes=1 \
     trainer.save_freq=${SAVE_FREQ} \
-    trainer.test_freq=10 \
-    trainer.total_epochs=1 \
+    trainer.test_freq=${TEST_FREQ} \
+    trainer.total_epochs=${TOTAL_EPOCHS} \
     2>&1 | tee "${train_dir}/train.log"
