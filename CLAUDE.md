@@ -245,6 +245,45 @@ conda run -n ml python3 evals/itbig6/analyze.py \
 
 ---
 
+### Experiment 4: All144 — All 144 ordinal 2×2 games (GRPO)
+
+**Goal:** Train a model that generalises across the full space of ordinal 2×2 games, not just the 6 hand-picked Big6 games. The 144 game types are enumerated by taking all 4!×4! = 576 combinations of Row/Column preference orderings, then quotienting out Row-strategy-swap and Col-strategy-swap symmetries (factor 4). The 6 Big6 games are members of this set.
+
+**Model:** `Qwen/Qwen3-4B` (LoRA rank 32, bf16, 2× A100 or 1× RTX 4090)
+
+**Key files:**
+
+| File | Purpose |
+|---|---|
+| `examples/data_preprocess/all144_dataset.py` | Generates 7 200 train / 1 440 val rows across all 144 game types |
+| `verl/utils/reward_score/all144.py` | Reward function — parses abstract token, returns matrix payoff |
+| `verl/utils/reward_score/__init__.py` | Routes `data_source="all144"` to the above |
+| `examples/grpo_trainer/run_qwen3-4b_all144_grpo.sh` | Launches training |
+
+**Setup and run (on pod):**
+```bash
+python3 examples/data_preprocess/all144_dataset.py --local_save_dir ~/data/all144
+python3 -c "import transformers; transformers.pipeline('text-generation', model='Qwen/Qwen3-4B')"
+bash examples/grpo_trainer/run_qwen3-4b_all144_grpo.sh
+```
+
+**Dataset design:**
+- 144 canonical ordinal game types, each uniquely identified by `game_id` (0–143)
+- 50 train + 10 val rows per game type = 7 200 train / 1 440 val total, shuffled
+- Same variation axes as Big6: abstract action token pairs, player labels, matrix/sentence format, token order
+- Cardinal payoffs: 4 distinct integers sampled from [0, 9] and assigned in rank order — no rejection sampling needed
+- `extra_info` stores `game_id`, `dominant_strategy` ("A"/"B"/None), `nash_equilibria` (list of pure NE strings), `p_star`, `rational_at_p_a`, `p_a`
+- Configurable: `--rows_per_game_train`, `--rows_per_game_val`, `--p_a`, `--seed`
+
+**Training config:** 2× A100, TP=2, SAVE_FREQ=32, TRAIN_BATCH_SIZE=32 (~225 steps/epoch)
+
+**Reward function (all144.py):**
+- Identical parsing logic to big6.py (exact match → word-boundary regex → last occurrence)
+- Payoff lookup: `extra_info["payoffs"][agent_canonical + opp_canonical]`
+- Unparseable response → 0.0 (no format penalty)
+
+---
+
 ## Analysis & scripts
 
 ### Logging architecture (VeRL stack)
