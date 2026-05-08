@@ -94,7 +94,7 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${DATA_DIR}/test.parquet" \
     data.train_batch_size=${TRAIN_BATCH_SIZE} \
     data.max_prompt_length=512 \
-    data.max_response_length=16384 \
+    data.max_response_length=${MAX_RESPONSE_LENGTH:-16384} \
     data.return_raw_chat=True \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
@@ -119,8 +119,8 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.fsdp_config.optimizer_offload=False \
     actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.tensor_model_parallel_size=${TP_SIZE} \
-    actor_rollout_ref.rollout.gpu_memory_utilization=0.7 \
-    actor_rollout_ref.rollout.max_model_len=20480 \
+    actor_rollout_ref.rollout.gpu_memory_utilization=${GPU_MEM_UTIL:-0.7} \
+    actor_rollout_ref.rollout.max_model_len=${MAX_MODEL_LEN:-20480} \
     actor_rollout_ref.rollout.temperature=0.6 \
     actor_rollout_ref.rollout.top_p=0.95 \
     actor_rollout_ref.rollout.n=8 \
