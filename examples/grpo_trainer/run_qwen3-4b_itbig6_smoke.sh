@@ -34,7 +34,7 @@ unset CUDA_VISIBLE_DEVICES
 N_STEPS=${N_STEPS:-5}
 ROWS_PER_COMBO=$(( (N_STEPS * 32 + 23) / 24 ))   # ceil(N_STEPS*32/24)
 ROWS_PER_COMBO=$(( ROWS_PER_COMBO < 2 ? 2 : ROWS_PER_COMBO ))  # at least 2
-TEST_FREQ=$(( N_STEPS / 2 > 0 ? N_STEPS / 2 : 1 ))
+TEST_FREQ=${TEST_FREQ:-$(( N_STEPS / 2 > 0 ? N_STEPS / 2 : 1 ))}
 
 N_GPUS=2
 TP_SIZE=2
@@ -52,6 +52,12 @@ train_dir=outputs/${project_name}/${experiment_name}
 mkdir -p "${train_dir}"
 
 export VERL_FILE_LOGGER_PATH="${train_dir}/metrics.jsonl"
+
+validation_dir="${train_dir}/validation_generations"
+rollout_dir="${train_dir}/rollout_generations"
+mkdir -p "${validation_dir}" "${rollout_dir}"
+
+LOG_VAL_GENERATIONS=10
 
 if [[ -n "${WANDB_API_KEY:-}" ]]; then
     TRAINER_LOGGER='["console","file","wandb"]'
@@ -115,9 +121,12 @@ python3 -m verl.trainer.main_ppo \
     trainer.project_name="${project_name}" \
     trainer.experiment_name="${experiment_name}" \
     trainer.default_local_dir="${train_dir}" \
+    trainer.validation_data_dir="${validation_dir}" \
+    trainer.rollout_data_dir="${rollout_dir}" \
+    trainer.log_val_generations=${LOG_VAL_GENERATIONS} \
     trainer.n_gpus_per_node=${N_GPUS} \
     trainer.nnodes=1 \
-    trainer.save_freq=999 \
+    trainer.save_freq=${SAVE_FREQ:-999} \
     trainer.test_freq=${TEST_FREQ} \
     trainer.total_epochs=1 \
     2>&1 | tee "${train_dir}/train.log"
