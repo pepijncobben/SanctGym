@@ -282,6 +282,26 @@ bash examples/grpo_trainer/run_qwen3-4b_all144_grpo.sh
 - Payoff lookup: `extra_info["payoffs"][agent_canonical + opp_canonical]`
 - Unparseable response → 0.0 (no format penalty)
 
+**Eval:**
+```bash
+python3 evals/all144/run_eval.py \
+    --model_dir outputs/all144/<exp>/global_step_<N>/actor/hf_model \
+    --val_parquet ~/data/all144/test.parquet \
+    --out_dir outputs/evals/all144/step<N>
+
+# Locally with Ollama
+python3 evals/all144/run_eval.py \
+    --ollama sanctgym-all144-step<N> \
+    --val_parquet ~/data/all144/test.parquet \
+    --out_dir outputs/evals/all144/step<N>_local
+
+# Analyze / compare
+conda run -n ml python3 evals/all144/analyze.py \
+    --results_dir outputs/evals/all144/base \
+    --compare_dir outputs/evals/all144/step<N> \
+    --label "Base" "Step N"
+```
+
 ---
 
 ## Analysis & scripts
