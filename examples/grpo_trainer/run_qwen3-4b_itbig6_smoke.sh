@@ -27,6 +27,15 @@ pip uninstall -y transformer-engine megatron-core 2>/dev/null || true
 
 unset CUDA_VISIBLE_DEVICES
 
+# Some hosts mount /tmp with noexec, which makes torchinductor's compiled
+# .so cache fail with "failed to map segment from shared object". Redirect
+# the inductor + Triton caches to a writable+exec location under $HOME so
+# the JIT-compiled launchers can be mmap'd. Default-tolerant: existing
+# environments that work with /tmp can override via the env vars.
+export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$HOME/.cache/torchinductor}"
+export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$HOME/.cache/triton}"
+mkdir -p "$TORCHINDUCTOR_CACHE_DIR" "$TRITON_CACHE_DIR"
+
 # ---------------------------------------------------------------------------
 # N_STEPS knob: controls how many training steps to run.
 # rows_per_combo = ceil(N_STEPS * 32 / 24)
@@ -39,11 +48,25 @@ TEST_FREQ=$(( N_STEPS / 2 > 0 ? N_STEPS / 2 : 1 ))
 N_GPUS=2
 TP_SIZE=2
 
-# Auto-generate tiny dataset
+# Attention backend used by the FSDP actor/ref forward path. vLLM rollout has
+# its own kernels independent of this. Default flash_attention_2 to match the
+# existing pod recipe. On hosts without a flash_attn build (e.g. the personal
+# B200 box where the wheel doesn't compile against torch 2.10+cu128), set
+# ATTN_IMPL=sdpa — torch 2.10 SDPA on Blackwell uses cuDNN flash kernels
+# internally, perf is within ~5% for 4B at 4k seq.
+ATTN_IMPL=${ATTN_IMPL:-flash_attention_2}
+
+# Auto-generate tiny dataset.
+# Override opponents via env var, e.g. OPPONENTS="best_responder" to smoke-test
+# the adaptive-opponent path. n_combos and ROWS_PER_COMBO above assume 4
+# legacy opponents (24 combos); fewer opponents = fewer combos = fewer steps.
+OPPONENTS=${OPPONENTS:-tit_for_tat grim_trigger always_a always_b}
+SMOKE_DATA_DIR="${HOME}/data/itbig6_smoke"
 python3 examples/data_preprocess/itbig6_dataset.py \
-    --local_save_dir "${HOME}/data/itbig6_smoke" \
+    --local_save_dir "${SMOKE_DATA_DIR}" \
     --rows_per_combo_train "${ROWS_PER_COMBO}" \
-    --rows_per_combo_val 2
+    --rows_per_combo_val 2 \
+    --opponents ${OPPONENTS}
 
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
 project_name=itbig6
@@ -73,6 +96,7 @@ python3 -m verl.trainer.main_ppo \
     data.truncation='error' \
     data.shuffle=True \
     actor_rollout_ref.model.path=Qwen/Qwen3-4B \
+    +actor_rollout_ref.model.override_config.attn_implementation=${ATTN_IMPL} \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.model.enable_gradient_checkpointing=True \
     actor_rollout_ref.model.lora_rank=32 \
