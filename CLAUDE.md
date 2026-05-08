@@ -489,23 +489,23 @@ scp -P <port> -i ~/.ssh/id_ed25519 <file> root@<pod-ip>:~/SanctGym/
 ```
 
 ### Model weights — HuggingFace Hub (recommended long-term)
-HuggingFace username: **Revot**
+HuggingFace username: **\<HF_USERNAME\>** (replace with your own, e.g. `ColombanD`)
 
 Push after checkpoint conversion (laptop):
 ```bash
-hf upload Revot/<repo-name> outputs/<exp>/global_step_<N>/actor/hf_model \
+hf upload <HF_USERNAME>/<repo-name> outputs/<exp>/global_step_<N>/actor/hf_model \
     --repo-type model --private --exclude "*.gguf"
 ```
 
 Pull on pod (fast, uses HF CDN):
 ```bash
-huggingface-cli download Revot/<repo-name> \
+huggingface-cli download <HF_USERNAME>/<repo-name> \
     --repo-type model \
     --local-dir outputs/<exp>/global_step_<N>/actor/hf_model
 ```
 
 Existing HF model repos:
-- `Revot/sanctgym-big6-step186` — Big6 experiment, step 186 (fine-tuned Qwen3-4B)
+- `<HF_USERNAME>/sanctgym-big6-step186` — Big6 experiment, step 186 (fine-tuned Qwen3-4B)
 
 ---
 

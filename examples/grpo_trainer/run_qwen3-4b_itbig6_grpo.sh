@@ -133,7 +133,7 @@ python3 -m verl.trainer.main_ppo \
 # Set HF_REPO to override the default repo name.
 # ---------------------------------------------------------------------------
 if [[ -n "${HF_TOKEN:-}" || -n "${HUGGING_FACE_HUB_TOKEN:-}" ]]; then
-    HF_REPO="${HF_REPO:-Revot/sanctgym-itbig6-${TIMESTAMP}}"
+    HF_REPO="${HF_REPO:-<HF_USERNAME>/sanctgym-itbig6-${TIMESTAMP}}"
     echo "Uploading checkpoints to HuggingFace: ${HF_REPO}"
 
     # Convert and upload each actor checkpoint
