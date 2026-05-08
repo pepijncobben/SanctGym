@@ -18,8 +18,8 @@
 # Differences from full run:
 #   - Tiny dataset sized to N_STEPS
 #   - rollout.n=4 instead of 8
-#   - max_response_length=4096 instead of 16384
-#   - Checkpointing disabled (save_freq=999); validation every ~N_STEPS/2 steps
+#   - Checkpointing disabled by default (save_freq=999); override with SAVE_FREQ=N
+#   - Validation every ~N_STEPS/2 steps by default; override with TEST_FREQ=N
 
 set -x
 
@@ -97,7 +97,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.tensor_model_parallel_size=${TP_SIZE} \
     actor_rollout_ref.rollout.gpu_memory_utilization=0.7 \
-    actor_rollout_ref.rollout.max_model_len=16384 \
+    actor_rollout_ref.rollout.max_model_len=20480 \
     actor_rollout_ref.rollout.temperature=0.6 \
     actor_rollout_ref.rollout.top_p=0.95 \
     actor_rollout_ref.rollout.n=4 \
