@@ -79,7 +79,8 @@ TIMESTAMP=$(date +%Y%m%d.%H%M%S)
 project_name=itbig6
 experiment_name=smoke_${TIMESTAMP}
 train_dir=outputs/${project_name}/${experiment_name}
-mkdir -p "${train_dir}"
+validation_dir="${train_dir}/validation_generations"
+mkdir -p "${train_dir}" "${validation_dir}"
 
 export VERL_FILE_LOGGER_PATH="${train_dir}/metrics.jsonl"
 
@@ -97,7 +98,7 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${HOME}/data/itbig6_smoke/test.parquet" \
     data.train_batch_size=32 \
     data.max_prompt_length=512 \
-    data.max_response_length=4096 \
+    data.max_response_length=16384 \
     data.return_raw_chat=True \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
@@ -122,7 +123,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.tensor_model_parallel_size=${TP_SIZE} \
     actor_rollout_ref.rollout.gpu_memory_utilization=0.7 \
-    actor_rollout_ref.rollout.max_model_len=8192 \
+    actor_rollout_ref.rollout.max_model_len=20480 \
     actor_rollout_ref.rollout.temperature=0.6 \
     actor_rollout_ref.rollout.top_p=0.95 \
     actor_rollout_ref.rollout.n=4 \
@@ -146,6 +147,8 @@ python3 -m verl.trainer.main_ppo \
     trainer.project_name="${project_name}" \
     trainer.experiment_name="${experiment_name}" \
     trainer.default_local_dir="${train_dir}" \
+    trainer.validation_data_dir="${validation_dir}" \
+    trainer.log_val_generations=12 \
     trainer.n_gpus_per_node=${N_GPUS} \
     trainer.nnodes=1 \
     trainer.save_freq=999 \

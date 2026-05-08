@@ -73,6 +73,7 @@ def _make_prompt(
     action_a_first: bool,
     delta: float,
     max_rounds: int,
+    no_think: bool = True,
 ) -> str:
     if fmt == "matrix":
         payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs)
@@ -82,12 +83,20 @@ def _make_prompt(
     opt1, opt2 = (tok_a, tok_b) if action_a_first else (tok_b, tok_a)
     pct = int(round(delta * 100))
 
+    # Qwen3 stateful thinking-mode toggle: appending /no_think to a user message
+    # disables <think>...</think> generation for the rest of the multi-turn
+    # conversation per Qwen3 docs (Method 2, stateful). Iterated 2×2 games are
+    # short-action tasks where chain-of-thought rarely helps and frequently
+    # consumes the entire response budget — measured 98% rollouts hitting the
+    # 4096-token cap inside <think> in smoke #6, with parse rate 8%.
+    no_think_suffix = " /no_think" if no_think else ""
+
     return (
         f"You are {you} in a repeated game against {other}.\n"
         f"Each round you both choose simultaneously. After each round you learn both choices.\n"
         f"The game continues to the next round with probability {pct}% (hard stop after {max_rounds} rounds).\n\n"
         f"{payoff_section}\n\n"
-        f"Round 1: Choose {opt1} or {opt2}."
+        f"Round 1: Choose {opt1} or {opt2}.{no_think_suffix}"
     )
 
 
@@ -99,6 +108,7 @@ def _make_row(
     opponent: str,
     delta: float,
     max_rounds: int,
+    no_think: bool = True,
 ) -> dict:
     you, other = rng.choice(PLAYER_LABEL_PAIRS)
     tok_a, tok_b = rng.choice(ACTION_TOKEN_PAIRS)
@@ -110,6 +120,7 @@ def _make_row(
     prompt = _make_prompt(
         you, other, tok_a, tok_b, payoffs, opp_payoffs,
         fmt, action_a_first, delta, max_rounds,
+        no_think=no_think,
     )
 
     return {
@@ -174,6 +185,12 @@ if __name__ == "__main__":
                         help="Random seed for reproducibility.")
     parser.add_argument("--local_save_dir", type=str, default="~/data/itbig6",
                         help="Output directory for train.parquet and test.parquet.")
+    parser.add_argument("--enable_thinking", action="store_true",
+                        help="Enable Qwen3 <think> mode by NOT appending /no_think to "
+                             "user messages. Default: thinking is disabled (per Qwen3 docs "
+                             "method 2 / stateful). For iterated 2×2 games chain-of-thought "
+                             "consistently overruns the response budget without improving "
+                             "action selection.")
     args = parser.parse_args()
 
     rng = random.Random(args.seed)
@@ -183,11 +200,13 @@ if __name__ == "__main__":
     combos = [(g, o) for g in GAMES for o in args.opponents]
     print(f"Generating dataset: {len(combos)} combos × {{train: {args.rows_per_combo_train}, val: {args.rows_per_combo_val}}} rows")
 
+    no_think = not args.enable_thinking
     for split, n_per_combo in [("train", args.rows_per_combo_train), ("test", args.rows_per_combo_val)]:
         rows = []
         for game, opponent in combos:
             for i in range(n_per_combo):
-                rows.append(_make_row(len(rows), split, rng, game, opponent, args.delta, args.max_rounds))
+                rows.append(_make_row(len(rows), split, rng, game, opponent,
+                                       args.delta, args.max_rounds, no_think=no_think))
         rng.shuffle(rows)
         dataset = Dataset.from_list(rows)
         out_path = os.path.join(save_dir, f"{split}.parquet")
