@@ -37,6 +37,7 @@ class ItBig6Interaction(BaseInteraction):
         payoffs: Optional[dict] = None,
         opp_payoffs: Optional[dict] = None,
         game: str = "",
+        no_think: bool = True,
         **kwargs,
     ) -> str:
         if instance_id is None:
@@ -51,6 +52,7 @@ class ItBig6Interaction(BaseInteraction):
             "payoffs": payoffs or {},
             "opp_payoffs": opp_payoffs or {},
             "game": game,
+            "no_think": no_think,
             "history": [],       # list of (agent_canonical_or_None, opp_canonical)
             "grimmed": False,    # grim trigger activated flag
             "rng": random.Random(seed),
@@ -164,6 +166,17 @@ class ItBig6Interaction(BaseInteraction):
         agent_tok = (tok_a if agent_canonical == "A" else tok_b) if agent_canonical else "?"
         opp_tok = tok_a if opp_canonical == "A" else tok_b
 
+        # Re-anchor Qwen3's /no_think state on every feedback message. Per Qwen3
+        # docs Method 2, the model follows the *most recent* user instruction —
+        # a single /no_think on the initial prompt is not sufficient to keep
+        # reasoning off across many rounds, since each round-feedback message
+        # is itself a new user instruction. Without this, training rollouts
+        # produced 4096-token thinking responses that pushed multi-turn
+        # sequences past the seqlen-balancing budget (max_seq_len=16547 vs
+        # max_token_len=16384 observed in smoke #7). The string is omitted
+        # in the legacy path by toggling state["no_think"] (default True for
+        # ItBig6 datasets generated with /no_think on the initial prompt).
+        no_think_suffix = " /no_think" if state.get("no_think", True) else ""
         if should_terminate:
             feedback = (
                 f"Round {round_num} result: You chose {agent_tok}, "
@@ -175,7 +188,7 @@ class ItBig6Interaction(BaseInteraction):
                 f"Round {round_num} result: You chose {agent_tok}, "
                 f"opponent chose {opp_tok}. "
                 f"Your payoff this round: {round_payoff:.1f}.\n\n"
-                f"Round {round_num + 1}: Choose {tok_a} or {tok_b}."
+                f"Round {round_num + 1}: Choose {tok_a} or {tok_b}.{no_think_suffix}"
             )
 
         meta = {

@@ -156,6 +156,7 @@ def _make_row(
                 "payoffs": payoffs,
                 "opp_payoffs": opp_payoffs,
                 "game": game,
+                "no_think": no_think,
             },
         },
     }
