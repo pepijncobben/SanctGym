@@ -30,8 +30,9 @@ LOG_VAL_GENERATIONS=30
 VAL_SAMPLES_PER_PROMPT=1
 
 # Dataset: 4 800 train rows (200/combo × 24 combos) → ~150 steps/epoch
-# SAVE_FREQ=32: checkpoint at steps 32, 64, 96, …
-SAVE_FREQ=32
+# SAVE_FREQ=150: save once at the end (step ~150). Step 1 is saved automatically
+# by verl as the initial checkpoint — gives us before/after snapshots on HF.
+SAVE_FREQ=150
 TEST_FREQ=10
 # ---------------------------------------------------------------------------
 

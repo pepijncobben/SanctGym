@@ -130,3 +130,31 @@ python3 -m verl.trainer.main_ppo \
     trainer.test_freq=${TEST_FREQ} \
     trainer.total_epochs=1 \
     2>&1 | tee "${train_dir}/train.log"
+
+# ---------------------------------------------------------------------------
+# Upload checkpoints to HuggingFace Hub (only if HF_TOKEN is set and
+# a checkpoint was actually saved, i.e. SAVE_FREQ < 999)
+# ---------------------------------------------------------------------------
+if [[ -n "${HF_TOKEN:-}" ]] && compgen -G "${train_dir}/global_step_*/actor" > /dev/null 2>&1; then
+    HF_REPO="${HF_REPO:-<HF_USERNAME>/sanctgym-itbig6-smoke-${TIMESTAMP}}"
+    echo "Uploading checkpoints to HuggingFace: ${HF_REPO}"
+    for ckpt_dir in "${train_dir}"/global_step_*/actor; do
+        [[ -d "${ckpt_dir}" ]] || continue
+        step=$(basename "$(dirname "${ckpt_dir}")")
+        hf_model_dir="${ckpt_dir}/hf_model"
+        echo "Converting ${step}..."
+        python3 scripts/convert_fsdp2_checkpoint.py \
+            --ckpt_dir "${ckpt_dir}" \
+            --out_dir  "${hf_model_dir}" || { echo "Conversion failed for ${step}, skipping."; continue; }
+        echo "Uploading ${step} to ${HF_REPO}..."
+        huggingface-cli upload "${HF_REPO}" "${hf_model_dir}" \
+            --repo-type model \
+            --revision "${step}" \
+            --private \
+            --token "${HF_TOKEN}" \
+            || echo "Upload failed for ${step}, continuing."
+    done
+    echo "Done: https://huggingface.co/${HF_REPO}"
+else
+    echo "Skipping HF upload (HF_TOKEN not set or no checkpoints saved)."
+fi
