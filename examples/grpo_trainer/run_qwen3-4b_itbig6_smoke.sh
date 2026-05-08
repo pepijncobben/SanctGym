@@ -56,6 +56,13 @@ TP_SIZE=2
 # internally, perf is within ~5% for 4B at 4k seq.
 ATTN_IMPL=${ATTN_IMPL:-flash_attention_2}
 
+# verl's `use_remove_padding=True` path imports flash_attn.bert_padding
+# unconditionally inside attention_utils._get_attention_functions, even when
+# the model forward uses SDPA. On hosts without a flash_attn build, set
+# USE_REMOVE_PADDING=False — disables the length-bucketing optimisation
+# (slower but functionally identical). The pod default keeps True.
+USE_REMOVE_PADDING=${USE_REMOVE_PADDING:-True}
+
 # Auto-generate tiny dataset.
 # Override opponents via env var, e.g. OPPONENTS="best_responder" to smoke-test
 # the adaptive-opponent path. n_combos and ROWS_PER_COMBO above assume 4
@@ -97,7 +104,7 @@ python3 -m verl.trainer.main_ppo \
     data.shuffle=True \
     actor_rollout_ref.model.path=Qwen/Qwen3-4B \
     +actor_rollout_ref.model.override_config.attn_implementation=${ATTN_IMPL} \
-    actor_rollout_ref.model.use_remove_padding=True \
+    actor_rollout_ref.model.use_remove_padding=${USE_REMOVE_PADDING} \
     actor_rollout_ref.model.enable_gradient_checkpointing=True \
     actor_rollout_ref.model.lora_rank=32 \
     actor_rollout_ref.model.lora_alpha=64 \
