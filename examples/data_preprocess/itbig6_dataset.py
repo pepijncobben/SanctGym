@@ -68,6 +68,7 @@ def _make_prompt(
         f"Each round you both choose simultaneously. After each round you learn both choices.\n"
         f"The game continues to the next round with probability {pct}% (hard stop after {max_rounds} rounds).\n\n"
         f"{payoff_section}\n\n"
+        f"Think briefly, then respond with only {opt1} or {opt2} — one word after your reasoning.\n\n"
         f"Round 1: Choose {opt1} or {opt2}."
     )
 
