@@ -4,6 +4,30 @@
 
 A fork of [verl](https://github.com/verl-project/verl) (v0.7.1) for multi-agent game theory RL experiments. The goal is to train LLM agents on mechanism design / game theory tasks using reinforcement learning (e.g. iterated prisoner's dilemma, auction mechanisms, negotiation games).
 
+## Bootstrap (fresh clone)
+
+```bash
+git clone https://github.com/pepijncobben/SanctGym.git && cd SanctGym
+git submodule update --init --recursive recipe          # required for recipe/ contents
+git remote add upstream https://github.com/verl-project/verl.git   # only if missing
+pip3 install --no-deps -e .
+```
+
+The `recipe/` directory is a submodule (`.gitmodules` → `verl-project/verl-recipe`); it's empty until you init it.
+
+## Working with this fork — PR-per-finding workflow
+
+This fork uses **a pull request for every new experimental finding**, including a write-up. When you produce a result that's worth keeping (a working experiment, a negative result, a behavioral observation, a reproducible bug fix), the unit of delivery is a PR against `origin` (`pepijncobben/SanctGym`), not a bare commit on a branch.
+
+What "with a nice write-up" means in this repo:
+- **Title**: short, descriptive; if the change touches verl internals likely to be merged upstream eventually, follow upstream verl's CI format `[{module}] {type}: {description}` (modules: `fsdp`, `rollout`, `trainer`, `reward`, `data`, `algo`, …; types: `feat`, `fix`, `refactor`, `chore`, `test`).
+- **PR body**: motivation → setup (model, dataset, hyperparameters) → result (numbers / W&B link / figures from `outputs/<run>/analysis/`) → interpretation → next step. Mirror the structure of the existing experiment sections in this file (Exp 1/2/3).
+- **Artifacts**: when claiming a finding, link or attach the relevant figures from `<run_dir>/analysis/` and the W&B run URL. Don't commit `outputs/` itself (it's gitignored).
+- **Code**: dataset script + reward function + run script + analysis hook all land together; partial drops fragment the experiment.
+- **CLAUDE.md**: every new experiment gets a `### Experiment N: <name>` subsection here in the same PR. Follow the existing sections' shape (Goal / Model / Key files / Setup / Reward / Notes).
+
+Default branch naming: `<topic>-<initials>` (e.g. `colomban-cuda-debug`, `chicken-mixed-ne-ar`). Cherry-pick narrowly when forking from `dev`; rebase rather than merge when keeping a topic branch alive.
+
 ## Confirmed working setup (as of May 2026)
 
 ### Branch: `colomban-cuda-debug`
@@ -336,6 +360,85 @@ Key insight: p* is the same for both players in Chicken (symmetric game). At the
 4. **Population-based training** — train against a diverse population of opponents with different fixed p_a values. The only strategy robust across all opponents is the mixed NE.
 
 **Main message:** we want the model to learn a mixed strategy. The reward signal needs to reflect that — either by rewarding closeness to p* directly (option 2) or by creating training dynamics where the mixed NE is the only stable outcome (options 3/4).
+
+---
+
+### Experiment 4: ItBig6 — iterated 2×2 games via ToolAgentLoop
+
+**Goal:** Move from one-shot reasoning to *iterated* play against rule-based opponents whose strategy is revealed only through play (not in the prompt). Tests whether the model can adapt its policy round-to-round — a strict superset of the Big6 capability.
+
+**Model:** `Qwen/Qwen3-4B` (LoRA rank 32, bf16). Default GPU config: 2× A100 80GB SXM (actor+ref on GPU 0, vLLM rollout on GPU 1, TP=2). 1-GPU fallback: `N_GPUS=1 TP_SIZE=1` + `ref param_offload=True`.
+
+**Mechanism:** runs through verl's **ToolAgentLoop** rather than the single-turn rollout used by PD/Big6/Chicken. Episodes proceed turn-by-turn; the opponent's response and round payoff are appended to the chat history. Episode termination is **geometric**: continue with prob `delta` per round (default `0.8`), hard cap at `max_rounds`.
+
+**Key files:**
+
+| File | Purpose |
+|---|---|
+| `examples/data_preprocess/itbig6_dataset.py` | Generates 4 800 train / 960 val rows = 200/40 per (game × opponent) across 6 games × 4 opponents |
+| `verl/utils/reward_score/itbig6.py` | Reward function — sums per-round payoffs (`turn_scores`) accumulated by the interaction |
+| `verl/interactions/itbig6_interaction.py` | `ItBig6Interaction(BaseInteraction)` — drives a single iterated episode (per-instance state, opponent step, payoff accounting) |
+| `verl/utils/reward_score/__init__.py` | Routes `data_source="itbig6"` to the above |
+| `examples/grpo_trainer/run_qwen3-4b_itbig6_grpo.sh` | Full training launcher (~150 steps/epoch with `TRAIN_BATCH_SIZE=32`, `SAVE_FREQ=32`) |
+| `examples/grpo_trainer/run_qwen3-4b_itbig6_smoke.sh` | Smoke test; honors `N_STEPS` env var |
+| `evals/itbig6/run_eval.py` | Episode-level evaluation runner (vLLM on pod, Ollama locally) |
+| `evals/itbig6/analyze.py` | Figures + report (called automatically by `report_big6_run.py` post-run) |
+
+**Opponents:** `tit_for_tat`, `grim_trigger`, `always_a`, `always_b`. Pick a subset via `--opponents tit_for_tat always_b` to isolate dynamics.
+
+**Setup and run (on pod):**
+```bash
+source scripts/activate.sh
+
+# Dataset (auto-generated by smoke script; explicit for full run)
+python3 examples/data_preprocess/itbig6_dataset.py --local_save_dir ~/data/itbig6
+
+# Smoke (recent fix — token budget bumped: max_response_length 16384, max_model_len 20480)
+N_STEPS=5 bash examples/grpo_trainer/run_qwen3-4b_itbig6_smoke.sh
+
+# Full run
+bash examples/grpo_trainer/run_qwen3-4b_itbig6_grpo.sh
+```
+
+**Eval (episode-level, on pod):**
+```bash
+python3 evals/itbig6/run_eval.py \
+    --model_dir outputs/itbig6/<exp>/global_step_32/actor/hf_model \
+    --val_parquet ~/data/itbig6/test.parquet \
+    --out_dir outputs/evals/itbig6/step32
+```
+
+**Notes:**
+- ItBig6 needs more tokens than the one-shot games because the chat history grows linearly with rounds. If you hit `max_model_len` truncation, raise `data.max_response_length` and `actor_rollout_ref.rollout.max_model_len` together (recent fix: 8192→16384 / 12288→20480).
+- The opponent's **strategy is not in the prompt** — the model must infer it from observed actions. This is the core experimental knob distinguishing ItBig6 from Big6/Chicken.
+
+---
+
+## Local dev: lint & tests
+
+The repo inherits verl's tooling via `pyproject.toml` (ruff line-length 120, isort first-party=`verl`) and a `.pre-commit-config.yaml`.
+
+```bash
+# One-time
+pip install pre-commit
+pre-commit install
+
+# Run on staged changes
+pre-commit run
+
+# Run on whole repo (do this before opening a PR)
+pre-commit run --all-files
+
+# Targeted hooks
+pre-commit run --all-files --show-diff-on-failure --color=always ruff
+pre-commit run --all-files --show-diff-on-failure --color=always autogen-trainer-cfg
+
+# Tests (CPU-only subsets are fine on laptop; GPU tests need the pod)
+pytest -q tests/<subdir>             # single subdir
+pytest -q tests/<file>::<test_name>  # single test
+```
+
+Lint config lives in `pyproject.toml`; ignore list and `--unsafe-fixes` opt-outs are already set, don't broaden them ad-hoc.
 
 ---
 
