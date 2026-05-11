@@ -65,6 +65,9 @@ echo "  n/game  : ${N_PER_GAME}  (total: $((N_PER_GAME * 144)))"
 echo "  out_dir : ${OUT_DIR}"
 echo "============================================================"
 
+# vLLM requires spawn (not fork) to avoid CUDA re-init error in subprocesses
+export VLLM_WORKER_MULTIPROC_METHOD=spawn
+
 # ---------------------------------------------------------------------------
 # Build backend flag
 # ---------------------------------------------------------------------------
