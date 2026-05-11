@@ -45,6 +45,52 @@ DATA_SOURCE = "itall144"
 OPPONENTS = ["tit_for_tat", "grim_trigger", "always_coop", "always_defect", "pavlov", "fictitious_play", "level1"]
 
 
+_COOP_DEF = (
+    "In this game, the cooperative outcome is the Pareto-optimal one — the outcome where no "
+    "other choice would make both players better off simultaneously. If multiple such outcomes "
+    "exist, it is the one with the highest combined payoff; if still tied, the one with the "
+    "most equal payoffs between players."
+)
+
+_OPPONENT_DESCRIPTIONS = {
+    "always_coop": (
+        f"{_COOP_DEF} "
+        "Your opponent always plays their action in that cooperative outcome."
+    ),
+    "always_defect": (
+        f"{_COOP_DEF} "
+        "Your opponent never plays their action in the cooperative outcome — they always defect."
+    ),
+    "tit_for_tat": (
+        f"{_COOP_DEF} "
+        "Your opponent starts by cooperating. Each subsequent round, they mirror your previous "
+        "action: if you played your cooperative action last round, they cooperate; otherwise they defect."
+    ),
+    "grim_trigger": (
+        f"{_COOP_DEF} "
+        "Your opponent starts by cooperating. If you ever fail to play your cooperative action, "
+        "they will defect every remaining round permanently."
+    ),
+    "pavlov": (
+        f"{_COOP_DEF} "
+        "Your opponent starts by cooperating. Each round, they repeat their previous action if it "
+        "gave them a payoff at or above their average payoff across all four possible outcomes; "
+        "otherwise they switch."
+    ),
+    "fictitious_play": (
+        f"{_COOP_DEF} "
+        "Your opponent tracks how often you have played your cooperative action so far and "
+        "best-responds to that empirical frequency each round. Before any history, they assume "
+        "you play each action with equal probability."
+    ),
+    "level1": (
+        f"{_COOP_DEF} "
+        "Your opponent assumes you play each action with equal probability and best-responds to "
+        "that assumption every round, regardless of what you actually do."
+    ),
+}
+
+
 def _make_prompt(
     you: str,
     other: str,
@@ -56,6 +102,7 @@ def _make_prompt(
     action_a_first: bool,
     delta: float,
     max_rounds: int,
+    opponent: str,
 ) -> str:
     if fmt == "matrix":
         payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs)
@@ -64,12 +111,14 @@ def _make_prompt(
 
     opt1, opt2 = (tok_a, tok_b) if action_a_first else (tok_b, tok_a)
     pct = int(round(delta * 100))
+    opp_description = _OPPONENT_DESCRIPTIONS[opponent]
 
     return (
         f"You are {you} in a repeated game against {other}.\n"
         f"Each round you both choose simultaneously. After each round you learn both choices.\n"
         f"The game continues to the next round with probability {pct}% (hard stop after {max_rounds} rounds).\n\n"
         f"{payoff_section}\n\n"
+        f"{opp_description}\n\n"
         f"Round 1: Choose {opt1} or {opt2}."
     )
 
@@ -96,7 +145,7 @@ def _make_row(
 
     prompt = _make_prompt(
         you, other, tok_a, tok_b, payoffs, opp_payoffs,
-        fmt, action_a_first, delta, max_rounds,
+        fmt, action_a_first, delta, max_rounds, opponent,
     )
 
     return {
