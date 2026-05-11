@@ -227,6 +227,7 @@ def _make_prompt(
     tok_a: str, tok_b: str,
     payoffs: dict, opp_payoffs: dict,
     fmt: str, action_a_first: bool,
+    p_a: float,
 ) -> str:
     if fmt == "matrix":
         payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs)
@@ -238,6 +239,7 @@ def _make_prompt(
     return (
         f"You are {you} in a one-shot simultaneous game against {other}.\n\n"
         f"{payoff_section}\n\n"
+        f"{other} plays {tok_a} with probability {p_a:.2f} (i.e. their action is drawn from Bernoulli({p_a:.2f})).\n"
         f"Both players choose simultaneously without observing the other's choice.\n"
         f"Reply with exactly one word: {opt1} or {opt2}."
     )
@@ -259,8 +261,9 @@ def _make_row(
     payoffs = _sample_cardinal(row_ranks, rng)
     opp_payoffs = _sample_cardinal(col_ranks, rng)
 
+    p_a = rng.random()  # sample fresh from Uniform(0, 1) per row
     opp_canonical = "A" if rng.random() < p_a else "B"
-    prompt = _make_prompt(you, other, tok_a, tok_b, payoffs, opp_payoffs, fmt, action_a_first)
+    prompt = _make_prompt(you, other, tok_a, tok_b, payoffs, opp_payoffs, fmt, action_a_first, p_a)
 
     p_star = _compute_p_star(payoffs)
     rational = _rational_action(payoffs, p_a)
