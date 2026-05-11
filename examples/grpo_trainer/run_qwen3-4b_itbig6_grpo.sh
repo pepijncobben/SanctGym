@@ -69,7 +69,7 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${HOME}/data/itbig6/test.parquet" \
     data.train_batch_size=${TRAIN_BATCH_SIZE} \
     data.max_prompt_length=512 \
-    data.max_response_length=16384 \
+    data.max_response_length=20480 \
     data.return_raw_chat=True \
     data.filter_overlong_prompts=True \
     data.truncation='right' \
