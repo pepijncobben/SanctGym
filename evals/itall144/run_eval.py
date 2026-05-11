@@ -349,10 +349,11 @@ def log_to_wandb(
     project: str,
     experiment_name: str,
     out_dir: Path,
+    existing_run=None,
 ) -> None:
     import wandb
 
-    run = wandb.init(
+    run = existing_run or wandb.init(
         project=project,
         name=experiment_name,
         config={"model": model_name, "out_dir": str(out_dir)},
@@ -450,7 +451,8 @@ def log_to_wandb(
     if report_path.exists():
         wandb.save(str(report_path), base_path=str(out_dir))
 
-    run.finish()
+    if existing_run is None:
+        run.finish()
     print(f"W&B run: {run.url}")
 
 
@@ -525,23 +527,62 @@ def main() -> None:
         infer_fn = make_openai_fn(args.openai)
     model_id = args.model_dir or args.ollama or args.openai
 
+    use_wandb = not args.no_wandb and bool(os.environ.get("WANDB_API_KEY"))
+    wandb_run = None
+    if use_wandb:
+        import wandb as _wandb
+        wandb_name = args.wandb_name or f"{Path(model_id).name}_{time.strftime('%Y%m%d_%H%M%S')}"
+        wandb_run = _wandb.init(
+            project=args.wandb_project,
+            name=wandb_name,
+            config={"model": model_id, "out_dir": str(args.out_dir)},
+        )
+        print(f"W&B run: {wandb_run.url}")
+
     print("Running episodes …")
     t0 = time.time()
     results = []
-    for i, row in enumerate(rows):
-        result = run_episode(row, infer_fn,
-                             max_tokens=args.max_tokens,
-                             presence_penalty=args.presence_penalty)
-        result["model"] = model_id
-        results.append(result)
-        if (i + 1) % 50 == 0:
-            print(f"  {i + 1}/{len(rows)} done", flush=True)
-    print(f"  done in {time.time() - t0:.0f}s")
-
     out_file = args.out_dir / "results.jsonl"
-    with open(out_file, "w") as f:
-        for r in results:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    from tqdm import tqdm
+    from collections import defaultdict
+    with open(out_file, "w") as f_out:
+        for row in tqdm(rows, desc="Episodes", unit="ep", dynamic_ncols=True):
+            result = run_episode(row, infer_fn,
+                                 max_tokens=args.max_tokens,
+                                 presence_penalty=args.presence_penalty)
+            result["model"] = model_id
+            results.append(result)
+            f_out.write(json.dumps(result, ensure_ascii=False) + "\n")
+            f_out.flush()
+
+            # Progressive W&B logging every 50 episodes
+            if wandb_run is not None and len(results) % 50 == 0:
+                by_cat_opp: dict = defaultdict(list)
+                for r in results:
+                    by_cat_opp[(r["dominant_strategy"], r["opponent"])].append(r)
+                log: dict = {"episodes_done": len(results)}
+                for (cat, opp), eps in by_cat_opp.items():
+                    prefix = f"{CAT_LABELS[cat]}/{opp}"
+                    svo_vals = [e["score_vs_oracle"] for e in eps if not math.isnan(e["score_vs_oracle"])]
+                    epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
+                    log[f"{prefix}/mean_score"] = sum(e["score"] for e in eps) / len(eps)
+                    log[f"{prefix}/mean_payoff"] = sum(e["mean_payoff"] for e in eps) / len(eps)
+                    if svo_vals:
+                        log[f"{prefix}/score_vs_oracle"] = sum(svo_vals) / len(svo_vals)
+                    if epr_vals:
+                        log[f"{prefix}/ex_post_rational_rate"] = sum(epr_vals) / len(epr_vals)
+                if results:
+                    svo_all = [r["score_vs_oracle"] for r in results if not math.isnan(r["score_vs_oracle"])]
+                    epr_all = [r["ex_post_rational_rate"] for r in results if not math.isnan(r["ex_post_rational_rate"])]
+                    log["overall/mean_score"] = sum(r["score"] for r in results) / len(results)
+                    log["overall/mean_payoff"] = sum(r["mean_payoff"] for r in results) / len(results)
+                    if svo_all:
+                        log["overall/score_vs_oracle"] = sum(svo_all) / len(svo_all)
+                    if epr_all:
+                        log["overall/ex_post_rational_rate"] = sum(epr_all) / len(epr_all)
+                _wandb.log(log)
+
+    print(f"  done in {time.time() - t0:.0f}s")
     print(f"Saved {len(results)} results → {out_file}")
 
     # Quick summary by (dominant_strategy × opponent)
@@ -564,17 +605,15 @@ def main() -> None:
         epr_str  = f"{mean_epr:.0%}" if not math.isnan(mean_epr) else "  — "
         print(f"  {cat_labels[cat]} vs {opp:15s}  score={mean_score:.2f}  coop={coop_str}  vs_oracle={svo_str}  ex_post_rational={epr_str}")
 
-    # W&B logging
-    use_wandb = not args.no_wandb and bool(os.environ.get("WANDB_API_KEY"))
-    if use_wandb:
-        wandb_name = args.wandb_name or f"{Path(model_id).name}_{time.strftime('%Y%m%d_%H%M%S')}"
-        print(f"\nLogging to W&B (project={args.wandb_project}, name={wandb_name}) …")
-        log_to_wandb(results, model_id, args.wandb_project, wandb_name, args.out_dir)
+    # Final W&B log — full tables, figures, report
+    if wandb_run is not None:
+        log_to_wandb(results, model_id, args.wandb_project, wandb_run.name, args.out_dir,
+                     existing_run=wandb_run)
+        wandb_run.finish()
+    elif args.no_wandb:
+        print("\nW&B logging disabled (--no_wandb).")
     else:
-        if args.no_wandb:
-            print("\nW&B logging disabled (--no_wandb).")
-        else:
-            print("\nNo WANDB_API_KEY found — skipping W&B logging.")
+        print("\nNo WANDB_API_KEY found — skipping W&B logging.")
 
 
 if __name__ == "__main__":
