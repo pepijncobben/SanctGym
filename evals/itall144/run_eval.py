@@ -543,10 +543,10 @@ def main() -> None:
     t0 = time.time()
     results = []
     out_file = args.out_dir / "results.jsonl"
-    from tqdm import tqdm
     from collections import defaultdict
+    n_total = len(rows)
     with open(out_file, "w") as f_out:
-        for row in tqdm(rows, desc="Episodes", unit="ep", dynamic_ncols=True, position=0, leave=True):
+        for i, row in enumerate(rows):
             result = run_episode(row, infer_fn,
                                  max_tokens=args.max_tokens,
                                  presence_penalty=args.presence_penalty)
@@ -554,6 +554,12 @@ def main() -> None:
             results.append(result)
             f_out.write(json.dumps(result, ensure_ascii=False) + "\n")
             f_out.flush()
+
+            if (i + 1) % 10 == 0 or (i + 1) == n_total:
+                elapsed = time.time() - t0
+                eps_per_s = (i + 1) / elapsed
+                eta = (n_total - i - 1) / eps_per_s if eps_per_s > 0 else 0
+                print(f"  [{i+1}/{n_total}]  {elapsed:.0f}s elapsed  ETA {eta:.0f}s", flush=True)
 
             # Progressive W&B logging every 50 episodes
             if wandb_run is not None and len(results) % 50 == 0:
