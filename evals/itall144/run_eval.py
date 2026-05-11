@@ -276,7 +276,7 @@ def _apply_chat_template(messages: list[dict], tokenizer) -> str:
 
 def make_vllm_fn(model_dir: str):
     from vllm import LLM, SamplingParams
-    llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=32768)
+    llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=32768, disable_log_stats=True)
     tokenizer = llm.get_tokenizer()
 
     def infer(messages: list[dict], max_tokens: int = 4096, presence_penalty: float = 1.5) -> str:
@@ -546,7 +546,7 @@ def main() -> None:
     from tqdm import tqdm
     from collections import defaultdict
     with open(out_file, "w") as f_out:
-        for row in tqdm(rows, desc="Episodes", unit="ep", dynamic_ncols=True):
+        for row in tqdm(rows, desc="Episodes", unit="ep", dynamic_ncols=True, position=0, leave=True):
             result = run_episode(row, infer_fn,
                                  max_tokens=args.max_tokens,
                                  presence_penalty=args.presence_penalty)
