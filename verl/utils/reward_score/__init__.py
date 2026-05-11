@@ -115,6 +115,10 @@ def default_compute_score(
         from . import itbig6
 
         res = itbig6.compute_score(solution_str, ground_truth, extra_info=extra_info)
+    elif data_source == "all144":
+        from . import all144
+
+        res = all144.compute_score(solution_str, ground_truth, extra_info=extra_info)
     elif data_source == "chicken":
         from . import chicken
 
