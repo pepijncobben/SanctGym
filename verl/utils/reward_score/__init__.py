@@ -119,6 +119,10 @@ def default_compute_score(
         from . import all144
 
         res = all144.compute_score(solution_str, ground_truth, extra_info=extra_info)
+    elif data_source == "itall144":
+        from . import itall144
+
+        res = itall144.compute_score(solution_str, ground_truth, extra_info=extra_info)
     elif data_source == "chicken":
         from . import chicken
 
