@@ -52,42 +52,92 @@ from verl.utils.reward_score.all144 import _parse_action, _pareto_cooperative_ac
 # Opponent strategies
 # ---------------------------------------------------------------------------
 
+def _init_opponent_state(opponent: str) -> dict:
+    """Return initial mutable state for the given opponent strategy."""
+    return {
+        "grimmed": False,          # grim_trigger
+        "last_opp_payoff": None,   # pavlov
+        "agent_c_count": 0,        # fictitious_play: rounds agent played C
+        "agent_d_count": 0,        # fictitious_play: rounds agent played D (incl. unparsed)
+    }
+
+
 def _opponent_action(
     opponent: str,
     history: list,
-    grimmed: bool,
+    state: dict,
     agent_c: str,
     opp_c: str,
-) -> tuple[str, bool]:
-    """Return (opp_canonical, grimmed_updated).
+    opp_payoffs: dict,
+) -> str:
+    """Return opp_canonical and mutate state in-place.
 
-    agent_c / opp_c: the cooperative canonical actions for each player in this
-    game (derived from the Pareto-optimal cell).  Unparsed agent actions (None)
-    are treated as defection (not agent_c) for reactive opponents.
+    agent_c / opp_c: cooperative canonical actions derived from the Pareto-optimal cell.
+    Unparsed agent actions (None) are treated as defection for all reactive opponents.
     """
     opp_d = "B" if opp_c == "A" else "A"
 
+    # Update fictitious-play counts from the last round
+    if history:
+        last_agent = history[-1][0]
+        if last_agent == agent_c:
+            state["agent_c_count"] += 1
+        else:
+            state["agent_d_count"] += 1  # None counts as defect
+
     if opponent == "always_coop":
-        return opp_c, grimmed
+        return opp_c
+
     if opponent == "always_defect":
-        return opp_d, grimmed
+        return opp_d
 
     if opponent == "tit_for_tat":
         if not history:
-            return opp_c, grimmed
-        last_agent = history[-1][0]
-        # Unparsed → treat as defection
-        played_c = (last_agent == agent_c)
-        return (opp_c if played_c else opp_d), grimmed
+            return opp_c
+        played_c = history[-1][0] == agent_c
+        return opp_c if played_c else opp_d
 
     if opponent == "grim_trigger":
-        if grimmed:
-            return opp_d, True
-        last_agent = history[-1][0] if history else agent_c
-        # Trigger if agent ever defected (None counts as defection)
-        if last_agent != agent_c:
-            return opp_d, True
-        return opp_c, False
+        if state["grimmed"]:
+            return opp_d
+        if history and history[-1][0] != agent_c:
+            state["grimmed"] = True
+            return opp_d
+        return opp_c
+
+    if opponent == "pavlov":
+        # Win-stay lose-shift: threshold = average of all 4 opponent payoffs.
+        # Round 1: start cooperative.  After that: repeat last action if payoff
+        # was at or above threshold, otherwise switch.
+        if not history:
+            return opp_c
+        avg = sum(opp_payoffs.values()) / 4
+        last_opp_payoff = state["last_opp_payoff"]
+        last_opp_action = history[-1][1]
+        return last_opp_action if (last_opp_payoff is not None and last_opp_payoff >= avg) else (
+            opp_c if last_opp_action == opp_d else opp_d
+        )
+
+    if opponent == "fictitious_play":
+        # Best-respond to the empirical frequency of agent's actions.
+        # Round 1: assume uniform (p_c = 0.5) → best-respond to that.
+        c_count = state["agent_c_count"]
+        d_count = state["agent_d_count"]
+        total = c_count + d_count
+        p_c = c_count / total if total > 0 else 0.5
+        p_d = 1.0 - p_c
+        # Opponent best-responds using their own payoffs
+        e_opp_c = p_c * opp_payoffs[agent_c + opp_c] + p_d * opp_payoffs[("B" if agent_c == "A" else "A") + opp_c]
+        e_opp_d = p_c * opp_payoffs[agent_c + opp_d] + p_d * opp_payoffs[("B" if agent_c == "A" else "A") + opp_d]
+        return opp_c if e_opp_c >= e_opp_d else opp_d
+
+    if opponent == "level1":
+        # Level-1: assume agent plays C and D with equal probability (p=0.5),
+        # best-respond to that — never updates regardless of history.
+        agent_d = "B" if agent_c == "A" else "A"
+        e_opp_c = 0.5 * opp_payoffs[agent_c + opp_c] + 0.5 * opp_payoffs[agent_d + opp_c]
+        e_opp_d = 0.5 * opp_payoffs[agent_c + opp_d] + 0.5 * opp_payoffs[agent_d + opp_d]
+        return opp_c if e_opp_c >= e_opp_d else opp_d
 
     raise ValueError(f"Unknown opponent: {opponent!r}")
 
@@ -122,18 +172,20 @@ def run_episode(
     initial_prompt = prompt_messages[0]["content"] if isinstance(prompt_messages, list) else str(prompt_messages)
 
     messages = [{"role": "user", "content": initial_prompt}]
-    history, grimmed, turn_scores, round_details = [], False, [], []
+    opp_state = _init_opponent_state(opponent)
+    history, turn_scores, round_details = [], [], []
 
     for round_num in range(1, max_rounds + 1):
         response = infer_fn(messages, max_tokens=max_tokens, presence_penalty=presence_penalty)
         agent_canonical, _ = _parse_action(response, tok_a, tok_b)
-        opp_canonical, grimmed = _opponent_action(opponent, history, grimmed, agent_c, opp_c)
+        opp_canonical = _opponent_action(opponent, history, opp_state, agent_c, opp_c, opp_payoffs)
 
         round_payoff = (
             float(payoffs.get(agent_canonical + opp_canonical, 0.0))
             if agent_canonical is not None else 0.0
         )
 
+        opp_state["last_opp_payoff"] = float(opp_payoffs.get(opp_canonical + agent_canonical, 0.0)) if agent_canonical else 0.0
         history.append((agent_canonical, opp_canonical))
         turn_scores.append(round_payoff)
         round_details.append({

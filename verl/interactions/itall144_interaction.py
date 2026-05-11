@@ -55,10 +55,14 @@ class ItAll144Interaction(BaseInteraction):
             "tok_a": action_a_token,
             "tok_b": action_b_token,
             "payoffs": _payoffs,
+            "opp_payoffs": _opp_payoffs,
             "agent_c": agent_c,
             "opp_c": opp_c,
             "history": [],
             "grimmed": False,
+            "last_opp_payoff": None,
+            "agent_c_count": 0,
+            "agent_d_count": 0,
             "rng": rng,
             "round_num": 0,
         }
@@ -71,6 +75,16 @@ class ItAll144Interaction(BaseInteraction):
         agent_c = state["agent_c"]
         opp_c   = state["opp_c"]
         opp_d   = "B" if opp_c == "A" else "A"
+        agent_d = "B" if agent_c == "A" else "A"
+        opp_payoffs = state["opp_payoffs"]
+
+        # Update fictitious-play counts from last round
+        if history:
+            last_agent = history[-1][0]
+            if last_agent == agent_c:
+                state["agent_c_count"] += 1
+            else:
+                state["agent_d_count"] += 1
 
         if opp == "always_coop":
             return opp_c
@@ -84,11 +98,29 @@ class ItAll144Interaction(BaseInteraction):
         if opp == "grim_trigger":
             if state["grimmed"]:
                 return opp_d
-            last_agent = history[-1][0] if history else agent_c
-            if last_agent != agent_c:
+            if history and history[-1][0] != agent_c:
                 state["grimmed"] = True
                 return opp_d
             return opp_c
+        if opp == "pavlov":
+            if not history:
+                return opp_c
+            avg = sum(opp_payoffs.values()) / 4
+            last_opp_action = history[-1][1]
+            return last_opp_action if (state["last_opp_payoff"] is not None and state["last_opp_payoff"] >= avg) else (
+                opp_c if last_opp_action == opp_d else opp_d
+            )
+        if opp == "fictitious_play":
+            total = state["agent_c_count"] + state["agent_d_count"]
+            p_c = state["agent_c_count"] / total if total > 0 else 0.5
+            p_d = 1.0 - p_c
+            e_opp_c = p_c * opp_payoffs[agent_c + opp_c] + p_d * opp_payoffs[agent_d + opp_c]
+            e_opp_d = p_c * opp_payoffs[agent_c + opp_d] + p_d * opp_payoffs[agent_d + opp_d]
+            return opp_c if e_opp_c >= e_opp_d else opp_d
+        if opp == "level1":
+            e_opp_c = 0.5 * opp_payoffs[agent_c + opp_c] + 0.5 * opp_payoffs[agent_d + opp_c]
+            e_opp_d = 0.5 * opp_payoffs[agent_c + opp_d] + 0.5 * opp_payoffs[agent_d + opp_d]
+            return opp_c if e_opp_c >= e_opp_d else opp_d
         raise ValueError(f"Unknown opponent: {opp!r}")
 
     async def generate_response(
@@ -116,6 +148,8 @@ class ItAll144Interaction(BaseInteraction):
             if agent_canonical is not None else 0.0
         )
 
+        opp_payoffs = state["opp_payoffs"]
+        state["last_opp_payoff"] = float(opp_payoffs.get(opp_canonical + (agent_canonical or "A"), 0.0))
         state["history"].append((agent_canonical, opp_canonical))
 
         at_cap = round_num >= state["max_rounds"]
