@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# ItAll144 baseline evaluation — iterated 2×2 games, no training.
+#
+# Runs full multi-round episodes against rule-based opponents across all 144
+# ordinal game types and logs results to W&B.
+#
+# Supported backends (pick one):
+#   --model_dir  <hf_path>     vLLM (GPU, RunPod)
+#   --ollama     <model_name>  Ollama (local)
+#   --openai     <model_name>  OpenAI API (needs OPENAI_API_KEY)
+#
+# Usage — Qwen3-4B base (RunPod):
+#   bash evals/itall144/run_baseline_eval.sh
+#
+# Usage — OpenAI model:
+#   MODEL_BACKEND=openai MODEL_NAME=gpt-4o-mini bash evals/itall144/run_baseline_eval.sh
+#
+# Usage — Ollama local model:
+#   MODEL_BACKEND=ollama MODEL_NAME=qwen3:4b bash evals/itall144/run_baseline_eval.sh
+#
+# Required env vars:
+#   WANDB_API_KEY   — set to enable W&B logging (skipped if absent)
+#   OPENAI_API_KEY  — required when MODEL_BACKEND=openai
+#
+# Optional env vars:
+#   MODEL_BACKEND   — "vllm" | "ollama" | "openai"   (default: vllm)
+#   MODEL_NAME      — model path / name               (default: Qwen/Qwen3-4B)
+#   N_PER_COMBO     — episodes per (game × opponent)  (default: 5 → 2880 total)
+#   OPPONENTS       — space-separated list            (default: all four)
+#   SEED            — RNG seed                        (default: 42)
+#   MAX_TOKENS      — max tokens per response         (default: 1024 for API, 4096 for local)
+#   WANDB_PROJECT   — W&B project name                (default: itall144_eval)
+#   OUT_DIR         — output directory                (default: auto)
+
+set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+MODEL_BACKEND="${MODEL_BACKEND:-vllm}"
+MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-4B}"
+N_PER_COMBO="${N_PER_COMBO:-5}"
+OPPONENTS="${OPPONENTS:-tit_for_tat grim_trigger always_a always_b}"
+SEED="${SEED:-42}"
+WANDB_PROJECT="${WANDB_PROJECT:-itall144_eval}"
+
+if [[ "${MODEL_BACKEND}" == "openai" ]]; then
+    MAX_TOKENS="${MAX_TOKENS:-1024}"
+else
+    MAX_TOKENS="${MAX_TOKENS:-4096}"
+fi
+
+# ---------------------------------------------------------------------------
+# Output directory
+# ---------------------------------------------------------------------------
+TIMESTAMP=$(date +%Y%m%d.%H%M%S)
+SAFE_NAME=$(echo "${MODEL_NAME}" | tr '/:' '__')
+OUT_DIR="${OUT_DIR:-outputs/evals/itall144/${SAFE_NAME}_${TIMESTAMP}}"
+mkdir -p "${OUT_DIR}"
+
+N_COMBOS=$(echo "${OPPONENTS}" | wc -w)
+TOTAL=$((N_PER_COMBO * 144 * N_COMBOS))
+
+echo "============================================================"
+echo "  ItAll144 baseline eval"
+echo "  backend   : ${MODEL_BACKEND}"
+echo "  model     : ${MODEL_NAME}"
+echo "  opponents : ${OPPONENTS}"
+echo "  n/combo   : ${N_PER_COMBO}  (total episodes: ${TOTAL})"
+echo "  out_dir   : ${OUT_DIR}"
+echo "============================================================"
+
+# ---------------------------------------------------------------------------
+# Build backend flag
+# ---------------------------------------------------------------------------
+case "${MODEL_BACKEND}" in
+    vllm)   BACKEND_FLAG="--model_dir ${MODEL_NAME}" ;;
+    ollama) BACKEND_FLAG="--ollama ${MODEL_NAME}" ;;
+    openai) BACKEND_FLAG="--openai ${MODEL_NAME}" ;;
+    *)
+        echo "ERROR: MODEL_BACKEND must be vllm | ollama | openai (got: ${MODEL_BACKEND})"
+        exit 1
+        ;;
+esac
+
+# vLLM requires spawn to avoid CUDA re-init error in subprocesses
+export VLLM_WORKER_MULTIPROC_METHOD=spawn
+
+# ---------------------------------------------------------------------------
+# Run eval
+# ---------------------------------------------------------------------------
+python3 evals/itall144/run_eval.py \
+    ${BACKEND_FLAG} \
+    --n_per_combo   "${N_PER_COMBO}" \
+    --opponents     ${OPPONENTS} \
+    --seed          "${SEED}" \
+    --max_tokens    "${MAX_TOKENS}" \
+    --out_dir       "${OUT_DIR}" \
+    --wandb_project "${WANDB_PROJECT}" \
+    --wandb_name    "${SAFE_NAME}_${TIMESTAMP}" \
+    2>&1 | tee "${OUT_DIR}/eval.log"
+
+echo ""
+echo "Done. Artifacts in: ${OUT_DIR}"

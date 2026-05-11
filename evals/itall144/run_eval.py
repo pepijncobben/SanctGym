@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run ItAll144 evaluation against a trained SanctGym model.
+"""Run ItAll144 evaluation against a trained SanctGym model or an API model.
 
 Plays full iterated 2×2 game episodes against rule-based opponents across
 all 144 ordinal game types and reports per-episode payoffs, cooperation rates,
@@ -17,6 +17,12 @@ Usage (local, Ollama):
         --val_parquet ~/data/itall144/test.parquet \\
         --out_dir outputs/evals/itall144/step<N>_local
 
+Usage (OpenAI API model):
+    python evals/itall144/run_eval.py \\
+        --openai gpt-4o-mini \\
+        --n_per_combo 5 \\
+        --out_dir outputs/evals/itall144/gpt4o_mini
+
 Usage (fresh samples instead of val parquet):
     python evals/itall144/run_eval.py \\
         --model_dir ... \\
@@ -28,6 +34,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import random
 import sys
 import time
@@ -141,16 +149,39 @@ def run_episode(
     parsed_rounds = sum(1 for r in round_details if r["agent"] is not None)
     coop_rounds = sum(1 for r in round_details if r["agent"] == "A")
 
+    # Oracle: best response to the opponent's actual action each round.
+    # oracle_score = sum of max possible payoff given what opp actually played.
+    # ex_post_rational_rate = fraction of parsed rounds where agent matched oracle.
+    oracle_score = 0.0
+    ex_post_rational_rounds = 0
+    for rd in round_details:
+        opp = rd["opp"]
+        payoff_a = float(payoffs.get("A" + opp, 0.0))
+        payoff_b = float(payoffs.get("B" + opp, 0.0))
+        oracle_action = "A" if payoff_a >= payoff_b else "B"
+        oracle_score += max(payoff_a, payoff_b)
+        if rd["agent"] is not None and rd["agent"] == oracle_action:
+            ex_post_rational_rounds += 1
+
+    ex_post_rational_rate = (
+        ex_post_rational_rounds / parsed_rounds if parsed_rounds else float("nan")
+    )
+    # Score as fraction of oracle (0–1; 1 = perfect ex-post best response every round)
+    score_vs_oracle = total / oracle_score if oracle_score > 0 else float("nan")
+
     return {
         "game_id": game_id,
         "dominant_strategy": dominant_strategy,
         "opponent": opponent,
         "score": total,
+        "oracle_score": oracle_score,
+        "score_vs_oracle": score_vs_oracle,
         "n_rounds": n,
         "mean_payoff": total / n if n else 0.0,
         "parsed": parsed_rounds > 0,
         "parse_rate": parsed_rounds / n if n else 0.0,
         "coop_rate": coop_rounds / parsed_rounds if parsed_rounds else float("nan"),
+        "ex_post_rational_rate": ex_post_rational_rate,
         "rounds": round_details,
     }
 
@@ -208,6 +239,141 @@ def make_ollama_fn(model_name: str):
     return infer
 
 
+def make_openai_fn(model_name: str):
+    from openai import OpenAI
+    client = OpenAI()
+
+    def infer(messages: list[dict], max_tokens: int = 1024, presence_penalty: float = 0.0) -> str:
+        completion = client.chat.completions.create(
+            model=model_name,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=0.0,
+            presence_penalty=presence_penalty,
+        )
+        return completion.choices[0].message.content or ""
+
+    return infer
+
+
+# ---------------------------------------------------------------------------
+# W&B logging
+# ---------------------------------------------------------------------------
+
+CAT_LABELS = {"A": "dominant_A", "B": "dominant_B", None: "no_dominant"}
+
+
+def log_to_wandb(
+    results: list[dict],
+    model_name: str,
+    project: str,
+    experiment_name: str,
+    out_dir: Path,
+) -> None:
+    import wandb
+
+    run = wandb.init(
+        project=project,
+        name=experiment_name,
+        config={"model": model_name, "out_dir": str(out_dir)},
+    )
+
+    # --- per-category × opponent summary scalars ---
+    from collections import defaultdict
+    by_cat_opp: dict = defaultdict(list)
+    for r in results:
+        by_cat_opp[(r["dominant_strategy"], r["opponent"])].append(r)
+
+    summary: dict = {}
+    for (cat, opp), eps in by_cat_opp.items():
+        prefix = f"{CAT_LABELS[cat]}/{opp}"
+        mean_score = sum(e["score"] for e in eps) / len(eps)
+        mean_payoff = sum(e["mean_payoff"] for e in eps) / len(eps)
+        coop_vals = [e["coop_rate"] for e in eps if not math.isnan(e["coop_rate"])]
+        mean_coop = sum(coop_vals) / len(coop_vals) if coop_vals else float("nan")
+        svo_vals = [e["score_vs_oracle"] for e in eps if not math.isnan(e["score_vs_oracle"])]
+        mean_svo = sum(svo_vals) / len(svo_vals) if svo_vals else float("nan")
+        epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
+        mean_epr = sum(epr_vals) / len(epr_vals) if epr_vals else float("nan")
+        summary[f"{prefix}/mean_score"] = mean_score
+        summary[f"{prefix}/mean_payoff"] = mean_payoff
+        if not math.isnan(mean_coop):
+            summary[f"{prefix}/coop_rate"] = mean_coop
+        if not math.isnan(mean_svo):
+            summary[f"{prefix}/score_vs_oracle"] = mean_svo
+        if not math.isnan(mean_epr):
+            summary[f"{prefix}/ex_post_rational_rate"] = mean_epr
+
+    # overall
+    if results:
+        summary["overall/mean_score"] = sum(r["score"] for r in results) / len(results)
+        summary["overall/mean_payoff"] = sum(r["mean_payoff"] for r in results) / len(results)
+        summary["overall/parse_rate"] = sum(r["parse_rate"] for r in results) / len(results)
+        svo_vals = [r["score_vs_oracle"] for r in results if not math.isnan(r["score_vs_oracle"])]
+        epr_vals = [r["ex_post_rational_rate"] for r in results if not math.isnan(r["ex_post_rational_rate"])]
+        if svo_vals:
+            summary["overall/score_vs_oracle"] = sum(svo_vals) / len(svo_vals)
+        if epr_vals:
+            summary["overall/ex_post_rational_rate"] = sum(epr_vals) / len(epr_vals)
+    wandb.log(summary)
+
+    # --- per-game stats table ---
+    by_game: dict = defaultdict(list)
+    for r in results:
+        by_game[r["game_id"]].append(r)
+
+    game_rows = []
+    for gid, eps in sorted(by_game.items()):
+        svo_vals = [e["score_vs_oracle"] for e in eps if not math.isnan(e["score_vs_oracle"])]
+        epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
+        game_rows.append({
+            "game_id": gid,
+            "category": CAT_LABELS[eps[0]["dominant_strategy"]],
+            "mean_score": sum(e["score"] for e in eps) / len(eps),
+            "mean_payoff": sum(e["mean_payoff"] for e in eps) / len(eps),
+            "score_vs_oracle": sum(svo_vals) / len(svo_vals) if svo_vals else float("nan"),
+            "ex_post_rational_rate": sum(epr_vals) / len(epr_vals) if epr_vals else float("nan"),
+            "n_episodes": len(eps),
+        })
+    wandb.log({"per_game_stats": wandb.Table(
+        columns=["game_id", "category", "mean_score", "mean_payoff",
+                 "score_vs_oracle", "ex_post_rational_rate", "n_episodes"],
+        data=[[r["game_id"], r["category"], r["mean_score"], r["mean_payoff"],
+               r["score_vs_oracle"], r["ex_post_rational_rate"], r["n_episodes"]]
+              for r in game_rows],
+    )})
+
+    # --- episode generations table (up to 200 episodes, first round shown) ---
+    gen_table = wandb.Table(columns=[
+        "game_id", "category", "opponent", "n_rounds",
+        "score", "mean_payoff", "coop_rate", "first_agent_action", "first_opp_action",
+    ])
+    for r in results[:200]:
+        first = r["rounds"][0] if r["rounds"] else {}
+        coop = r["coop_rate"] if not math.isnan(r["coop_rate"]) else None
+        gen_table.add_data(
+            r["game_id"], CAT_LABELS.get(r["dominant_strategy"], "?"),
+            r["opponent"], r["n_rounds"],
+            r["score"], r["mean_payoff"], coop,
+            first.get("agent"), first.get("opp"),
+        )
+    wandb.log({"episodes": gen_table})
+
+    # --- figures and report if present ---
+    for fig in ["fig_mean_payoff_by_category.png", "fig_coop_rate_by_category.png",
+                "fig_payoff_distribution.png"]:
+        fig_path = out_dir / fig
+        if fig_path.exists():
+            wandb.log({fig.replace(".png", ""): wandb.Image(str(fig_path))})
+
+    report_path = out_dir / "report.md"
+    if report_path.exists():
+        wandb.save(str(report_path), base_path=str(out_dir))
+
+    run.finish()
+    print(f"W&B run: {run.url}")
+
+
 # ---------------------------------------------------------------------------
 # Data loading / generation
 # ---------------------------------------------------------------------------
@@ -253,6 +419,11 @@ def main() -> None:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model_dir", type=str)
     group.add_argument("--ollama", type=str)
+    group.add_argument("--openai", type=str, help="OpenAI model name (e.g. gpt-4o-mini)")
+
+    parser.add_argument("--wandb_project", type=str, default="itall144_eval")
+    parser.add_argument("--wandb_name", type=str, default=None)
+    parser.add_argument("--no_wandb", action="store_true")
 
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -266,8 +437,13 @@ def main() -> None:
         rows = generate_samples(args.n_per_combo, args.opponents, args.seed)
     print(f"  {len(rows)} episodes total")
 
-    infer_fn = make_vllm_fn(args.model_dir) if args.model_dir else make_ollama_fn(args.ollama)
-    model_id = args.model_dir or args.ollama
+    if args.model_dir:
+        infer_fn = make_vllm_fn(args.model_dir)
+    elif args.ollama:
+        infer_fn = make_ollama_fn(args.ollama)
+    else:
+        infer_fn = make_openai_fn(args.openai)
+    model_id = args.model_dir or args.ollama or args.openai
 
     print("Running episodes …")
     t0 = time.time()
@@ -289,7 +465,6 @@ def main() -> None:
     print(f"Saved {len(results)} results → {out_file}")
 
     # Quick summary by (dominant_strategy × opponent)
-    import math
     from collections import defaultdict
     print("\n=== Quick summary ===")
     by_cat_opp: dict[tuple, list] = defaultdict(list)
@@ -300,8 +475,26 @@ def main() -> None:
         mean_score = sum(e["score"] for e in eps) / len(eps)
         coop_vals = [e["coop_rate"] for e in eps if not math.isnan(e["coop_rate"])]
         mean_coop = sum(coop_vals) / len(coop_vals) if coop_vals else float("nan")
+        svo_vals = [e["score_vs_oracle"] for e in eps if not math.isnan(e["score_vs_oracle"])]
+        mean_svo = sum(svo_vals) / len(svo_vals) if svo_vals else float("nan")
+        epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
+        mean_epr = sum(epr_vals) / len(epr_vals) if epr_vals else float("nan")
         coop_str = f"{mean_coop:.0%}" if not math.isnan(mean_coop) else "  — "
-        print(f"  {cat_labels[cat]} vs {opp:15s}  score={mean_score:.2f}  coop={coop_str}")
+        svo_str  = f"{mean_svo:.0%}" if not math.isnan(mean_svo) else "  — "
+        epr_str  = f"{mean_epr:.0%}" if not math.isnan(mean_epr) else "  — "
+        print(f"  {cat_labels[cat]} vs {opp:15s}  score={mean_score:.2f}  coop={coop_str}  vs_oracle={svo_str}  ex_post_rational={epr_str}")
+
+    # W&B logging
+    use_wandb = not args.no_wandb and bool(os.environ.get("WANDB_API_KEY"))
+    if use_wandb:
+        wandb_name = args.wandb_name or f"{Path(model_id).name}_{time.strftime('%Y%m%d_%H%M%S')}"
+        print(f"\nLogging to W&B (project={args.wandb_project}, name={wandb_name}) …")
+        log_to_wandb(results, model_id, args.wandb_project, wandb_name, args.out_dir)
+    else:
+        if args.no_wandb:
+            print("\nW&B logging disabled (--no_wandb).")
+        else:
+            print("\nNo WANDB_API_KEY found — skipping W&B logging.")
 
 
 if __name__ == "__main__":
