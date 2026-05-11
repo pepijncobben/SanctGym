@@ -46,6 +46,7 @@ def compute_score(
         "n_rounds": n,
         "mean_payoff": total / n if n else 0.0,
         "parsed": n > 0,
+        "context_exceeded": float(extra_info.get("context_length_exceeded", False)),
         "game": extra_info.get("game", ""),
         "opponent": extra_info.get("opponent", ""),
     }

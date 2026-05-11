@@ -197,7 +197,11 @@ class ToolAgentLoop(AgentLoopBase):
             routed_experts=agent_data.routed_experts,
             extra_fields=agent_data.extra_fields,
         )
-        output.extra_fields.update({"turn_scores": agent_data.turn_scores, "tool_rewards": agent_data.tool_rewards})
+        output.extra_fields.update({
+            "turn_scores": agent_data.turn_scores,
+            "tool_rewards": agent_data.tool_rewards,
+            "context_length_exceeded": agent_data.extra_fields.get("context_length_exceeded", False),
+        })
         return output
 
     async def _handle_pending_state(self, agent_data: AgentData, sampling_params: dict[str, Any]) -> AgentState:
@@ -218,13 +222,20 @@ class ToolAgentLoop(AgentLoopBase):
         add_messages: list[dict[str, Any]] = []
 
         with simple_timer("generate_sequences", agent_data.metrics):
-            output: TokenOutput = await self.server_manager.generate(
-                request_id=agent_data.request_id,
-                prompt_ids=agent_data.prompt_ids,
-                sampling_params=sampling_params,
-                image_data=agent_data.image_data,
-                video_data=agent_data.video_data,
-            )
+            try:
+                output: TokenOutput = await self.server_manager.generate(
+                    request_id=agent_data.request_id,
+                    prompt_ids=agent_data.prompt_ids,
+                    sampling_params=sampling_params,
+                    image_data=agent_data.image_data,
+                    video_data=agent_data.video_data,
+                )
+            except ValueError as e:
+                if "exceeds" in str(e) and "context length" in str(e):
+                    logger.warning(f"Context length exceeded, terminating episode early: {e}")
+                    agent_data.extra_fields["context_length_exceeded"] = True
+                    return AgentState.TERMINATED
+                raise
         # first time to set num_preempted
         if agent_data.metrics.get("num_preempted") is None:
             agent_data.metrics["num_preempted"] = output.num_preempted if output.num_preempted is not None else -1
