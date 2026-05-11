@@ -26,7 +26,40 @@ Interface mirrors big6.py:
 
 from __future__ import annotations
 
+import random
 import re
+
+_CELLS = ["AA", "AB", "BA", "BB"]
+
+
+def _pareto_cooperative_actions(
+    payoffs: dict, opp_payoffs: dict, rng: random.Random
+) -> tuple[str, str]:
+    """Return (agent_c, opp_c) — canonical actions in the Pareto-optimal cell.
+
+    Tiebreak order:
+      1. Pareto optimality (no cell makes both players weakly better + one strictly).
+      2. Highest joint payoff sum.
+      3. Lowest spread (|agent_payoff - opp_payoff|) — most equal outcome.
+      4. Uniform random among remaining ties.
+    """
+    def dominated(cell: str) -> bool:
+        ra, rb = payoffs[cell], opp_payoffs[cell]
+        return any(
+            payoffs[o] >= ra and opp_payoffs[o] >= rb and (payoffs[o] > ra or opp_payoffs[o] > rb)
+            for o in _CELLS if o != cell
+        )
+
+    candidates = [c for c in _CELLS if not dominated(c)]
+
+    best_sum = max(payoffs[c] + opp_payoffs[c] for c in candidates)
+    candidates = [c for c in candidates if payoffs[c] + opp_payoffs[c] == best_sum]
+
+    best_spread = min(abs(payoffs[c] - opp_payoffs[c]) for c in candidates)
+    candidates = [c for c in candidates if abs(payoffs[c] - opp_payoffs[c]) == best_spread]
+
+    cell = rng.choice(candidates)
+    return cell[0], cell[1]
 
 
 def _to_python(v):

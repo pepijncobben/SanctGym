@@ -45,27 +45,50 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from examples.data_preprocess.itall144_dataset import _make_row, ALL_GAMES, OPPONENTS
-from verl.utils.reward_score.all144 import _parse_action
+from verl.utils.reward_score.all144 import _parse_action, _pareto_cooperative_actions
 
 
 # ---------------------------------------------------------------------------
-# Opponent strategies (mirrors ItAll144Interaction, no async needed for eval)
+# Opponent strategies
 # ---------------------------------------------------------------------------
 
-def _opponent_action(opponent: str, history: list, grimmed: bool) -> tuple[str, bool]:
-    """Return (opp_canonical, grimmed_updated)."""
-    if opponent == "always_a":
-        return "A", grimmed
-    if opponent == "always_b":
-        return "B", grimmed
+def _opponent_action(
+    opponent: str,
+    history: list,
+    grimmed: bool,
+    agent_c: str,
+    opp_c: str,
+) -> tuple[str, bool]:
+    """Return (opp_canonical, grimmed_updated).
+
+    agent_c / opp_c: the cooperative canonical actions for each player in this
+    game (derived from the Pareto-optimal cell).  Unparsed agent actions (None)
+    are treated as defection (not agent_c) for reactive opponents.
+    """
+    opp_d = "B" if opp_c == "A" else "A"
+
+    if opponent == "always_coop":
+        return opp_c, grimmed
+    if opponent == "always_defect":
+        return opp_d, grimmed
+
     if opponent == "tit_for_tat":
-        return (history[-1][0] or "A") if history else "A", grimmed
+        if not history:
+            return opp_c, grimmed
+        last_agent = history[-1][0]
+        # Unparsed → treat as defection
+        played_c = (last_agent == agent_c)
+        return (opp_c if played_c else opp_d), grimmed
+
     if opponent == "grim_trigger":
         if grimmed:
-            return "B", True
-        if history and history[-1][0] == "B":
-            return "B", True
-        return "A", False
+            return opp_d, True
+        last_agent = history[-1][0] if history else agent_c
+        # Trigger if agent ever defected (None counts as defection)
+        if last_agent != agent_c:
+            return opp_d, True
+        return opp_c, False
+
     raise ValueError(f"Unknown opponent: {opponent!r}")
 
 
@@ -88,10 +111,12 @@ def run_episode(
     tok_a = ik["action_a_token"]
     tok_b = ik["action_b_token"]
     payoffs = ik["payoffs"]
+    opp_payoffs = ik["opp_payoffs"]
     game_id = ik["game_id"]
     dominant_strategy = ik.get("dominant_strategy")
 
     rng = random.Random(ei.get("index", 0))
+    agent_c, opp_c = _pareto_cooperative_actions(payoffs, opp_payoffs, rng)
 
     prompt_messages = row["prompt"]
     initial_prompt = prompt_messages[0]["content"] if isinstance(prompt_messages, list) else str(prompt_messages)
@@ -102,7 +127,7 @@ def run_episode(
     for round_num in range(1, max_rounds + 1):
         response = infer_fn(messages, max_tokens=max_tokens, presence_penalty=presence_penalty)
         agent_canonical, _ = _parse_action(response, tok_a, tok_b)
-        opp_canonical, grimmed = _opponent_action(opponent, history, grimmed)
+        opp_canonical, grimmed = _opponent_action(opponent, history, grimmed, agent_c, opp_c)
 
         round_payoff = (
             float(payoffs.get(agent_canonical + opp_canonical, 0.0))
@@ -116,6 +141,7 @@ def run_episode(
             "agent": agent_canonical,
             "opp": opp_canonical,
             "payoff": round_payoff,
+            "agent_cooperated": agent_canonical == agent_c,
             "agent_raw": response[-200:],
         })
 
@@ -147,7 +173,7 @@ def run_episode(
     n = len(turn_scores)
     total = sum(turn_scores)
     parsed_rounds = sum(1 for r in round_details if r["agent"] is not None)
-    coop_rounds = sum(1 for r in round_details if r["agent"] == "A")
+    coop_rounds = sum(1 for r in round_details if r["agent_cooperated"])
 
     # Oracle: best response to the opponent's actual action each round.
     # oracle_score = sum of max possible payoff given what opp actually played.
@@ -173,6 +199,8 @@ def run_episode(
         "game_id": game_id,
         "dominant_strategy": dominant_strategy,
         "opponent": opponent,
+        "agent_c": agent_c,
+        "opp_c": opp_c,
         "score": total,
         "oracle_score": oracle_score,
         "score_vs_oracle": score_vs_oracle,

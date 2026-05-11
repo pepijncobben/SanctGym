@@ -42,7 +42,7 @@ from examples.data_preprocess.all144_dataset import (
 )
 
 DATA_SOURCE = "itall144"
-OPPONENTS = ["tit_for_tat", "grim_trigger", "always_a", "always_b"]
+OPPONENTS = ["tit_for_tat", "grim_trigger", "always_coop", "always_defect"]
 
 
 def _make_prompt(

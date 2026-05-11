@@ -5,7 +5,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from verl.interactions.base import BaseInteraction
-from verl.utils.reward_score.all144 import _parse_action
+from verl.utils.reward_score.all144 import _parse_action, _pareto_cooperative_actions
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
@@ -14,7 +14,8 @@ logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
 class ItAll144Interaction(BaseInteraction):
     """Iterated All144: repeated 2×2 game against a rule-based opponent.
 
-    Supported opponents: always_a, always_b, tit_for_tat, grim_trigger.
+    Supported opponents: always_coop, always_defect, tit_for_tat, grim_trigger.
+    Cooperative actions are grounded in the Pareto-optimal cell of each game.
     Stopping: geometric (continue with probability delta each round), hard cap at max_rounds.
     Round payoffs accumulate in turn_scores; compute_score sums them.
     """
@@ -42,6 +43,10 @@ class ItAll144Interaction(BaseInteraction):
         if instance_id is None:
             instance_id = str(uuid4())
         seed = hash(instance_id) & 0xFFFFFFFF
+        rng = random.Random(seed)
+        _payoffs = payoffs or {}
+        _opp_payoffs = opp_payoffs or {}
+        agent_c, opp_c = _pareto_cooperative_actions(_payoffs, _opp_payoffs, rng)
         self._instance_dict[instance_id] = {
             "game_id": game_id,
             "opponent": opponent,
@@ -49,10 +54,12 @@ class ItAll144Interaction(BaseInteraction):
             "max_rounds": max_rounds,
             "tok_a": action_a_token,
             "tok_b": action_b_token,
-            "payoffs": payoffs or {},
-            "history": [],       # list of (agent_canonical_or_None, opp_canonical)
-            "grimmed": False,    # grim trigger activated flag
-            "rng": random.Random(seed),
+            "payoffs": _payoffs,
+            "agent_c": agent_c,
+            "opp_c": opp_c,
+            "history": [],
+            "grimmed": False,
+            "rng": rng,
             "round_num": 0,
         }
         return instance_id
@@ -61,21 +68,27 @@ class ItAll144Interaction(BaseInteraction):
         """Return opponent's canonical action ("A" or "B") for the current round."""
         opp = state["opponent"]
         history = state["history"]
-        if opp == "always_a":
-            return "A"
-        if opp == "always_b":
-            return "B"
+        agent_c = state["agent_c"]
+        opp_c   = state["opp_c"]
+        opp_d   = "B" if opp_c == "A" else "A"
+
+        if opp == "always_coop":
+            return opp_c
+        if opp == "always_defect":
+            return opp_d
         if opp == "tit_for_tat":
             if not history:
-                return "A"
-            return history[-1][0] or "A"
+                return opp_c
+            last_agent = history[-1][0]
+            return opp_c if last_agent == agent_c else opp_d
         if opp == "grim_trigger":
             if state["grimmed"]:
-                return "B"
-            if history and history[-1][0] == "B":
+                return opp_d
+            last_agent = history[-1][0] if history else agent_c
+            if last_agent != agent_c:
                 state["grimmed"] = True
-                return "B"
-            return "A"
+                return opp_d
+            return opp_c
         raise ValueError(f"Unknown opponent: {opp!r}")
 
     async def generate_response(
