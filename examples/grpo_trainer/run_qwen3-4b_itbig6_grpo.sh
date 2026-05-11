@@ -24,7 +24,7 @@ unset CUDA_VISIBLE_DEVICES
 # Scale-up knobs
 # ---------------------------------------------------------------------------
 N_GPUS=4
-TP_SIZE=4
+TP_SIZE=2
 TRAIN_BATCH_SIZE=32
 LOG_VAL_GENERATIONS=30
 VAL_SAMPLES_PER_PROMPT=1
@@ -164,7 +164,7 @@ else
     echo "To enable: export HF_TOKEN=<your_token> before running this script."
 fi
 
-if [[ -n "${RUNPOD_POD_ID:-}" ]]; then
+if [[ -n "${STOP_POD:-}" && -n "${RUNPOD_POD_ID:-}" ]]; then
     echo "Training complete. Stopping pod ${RUNPOD_POD_ID}..."
     runpodctl stop pod "${RUNPOD_POD_ID}"
 fi
