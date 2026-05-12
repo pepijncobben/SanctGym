@@ -102,3 +102,8 @@ python3 evals/itall144/run_eval.py \
 
 echo ""
 echo "Done. Artifacts in: ${OUT_DIR}"
+
+if [[ "${STOP_POD:-0}" == "1" ]]; then
+    echo "Stopping pod ${RUNPOD_POD_ID} …"
+    runpodctl stop pod "${RUNPOD_POD_ID}"
+fi
