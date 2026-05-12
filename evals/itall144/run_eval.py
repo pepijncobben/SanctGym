@@ -194,6 +194,7 @@ async def run_episode(
             "opp": opp_canonical,
             "payoff": round_payoff,
             "agent_cooperated": agent_canonical == agent_c,
+            "opp_cooperated": opp_canonical == opp_c,
             "response": response,
         })
 
@@ -226,6 +227,7 @@ async def run_episode(
     total = sum(turn_scores)
     parsed_rounds = sum(1 for r in round_details if r["agent"] is not None)
     coop_rounds = sum(1 for r in round_details if r["agent_cooperated"])
+    joint_coop_rounds = sum(1 for r in round_details if r["agent_cooperated"] and r["opp_cooperated"])
 
     # Oracle: best response to the opponent's actual action each round.
     # oracle_score = sum of max possible payoff given what opp actually played.
@@ -261,6 +263,7 @@ async def run_episode(
         "parsed": parsed_rounds > 0,
         "parse_rate": parsed_rounds / n if n else 0.0,
         "coop_rate": coop_rounds / parsed_rounds if parsed_rounds else float("nan"),
+        "joint_coop_rate": joint_coop_rounds / n if n else float("nan"),
         "ex_post_rational_rate": ex_post_rational_rate,
         "rounds": round_details,
         "messages": messages,  # full conversation trace
@@ -383,6 +386,8 @@ def log_to_wandb(
         mean_payoff = sum(e["mean_payoff"] for e in eps) / len(eps)
         coop_vals = [e["coop_rate"] for e in eps if not math.isnan(e["coop_rate"])]
         mean_coop = sum(coop_vals) / len(coop_vals) if coop_vals else float("nan")
+        jcr_vals = [e["joint_coop_rate"] for e in eps if not math.isnan(e["joint_coop_rate"])]
+        mean_jcr = sum(jcr_vals) / len(jcr_vals) if jcr_vals else float("nan")
         svo_vals = [e["score_vs_oracle"] for e in eps if not math.isnan(e["score_vs_oracle"])]
         mean_svo = sum(svo_vals) / len(svo_vals) if svo_vals else float("nan")
         epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
@@ -391,6 +396,8 @@ def log_to_wandb(
         summary[f"{prefix}/mean_payoff"] = mean_payoff
         if not math.isnan(mean_coop):
             summary[f"{prefix}/coop_rate"] = mean_coop
+        if not math.isnan(mean_jcr):
+            summary[f"{prefix}/joint_coop_rate"] = mean_jcr
         if not math.isnan(mean_svo):
             summary[f"{prefix}/score_vs_oracle"] = mean_svo
         if not math.isnan(mean_epr):
@@ -403,10 +410,13 @@ def log_to_wandb(
         summary["overall/parse_rate"] = sum(r["parse_rate"] for r in results) / len(results)
         svo_vals = [r["score_vs_oracle"] for r in results if not math.isnan(r["score_vs_oracle"])]
         epr_vals = [r["ex_post_rational_rate"] for r in results if not math.isnan(r["ex_post_rational_rate"])]
+        jcr_vals = [r["joint_coop_rate"] for r in results if not math.isnan(r["joint_coop_rate"])]
         if svo_vals:
             summary["overall/score_vs_oracle"] = sum(svo_vals) / len(svo_vals)
         if epr_vals:
             summary["overall/ex_post_rational_rate"] = sum(epr_vals) / len(epr_vals)
+        if jcr_vals:
+            summary["overall/joint_coop_rate"] = sum(jcr_vals) / len(jcr_vals)
     wandb.log(summary)
 
     # --- per-game stats table ---
