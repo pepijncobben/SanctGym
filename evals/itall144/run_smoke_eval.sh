@@ -34,7 +34,6 @@ case "${MODEL_BACKEND}" in
 esac
 
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export TQDM_DISABLE=1
 
 python3 -u evals/itall144/run_eval.py \
     ${BACKEND_FLAG} \
