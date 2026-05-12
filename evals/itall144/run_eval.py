@@ -592,7 +592,7 @@ def main() -> None:
     async def run_all():
         results = []
         n_total = len(rows)
-        log_every = max(1, n_total // 10)
+        log_every = 10
         with open(out_file, "w") as f_out:
             tasks = [
                 run_episode(row, infer_fn,
