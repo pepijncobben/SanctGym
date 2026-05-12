@@ -287,7 +287,7 @@ def make_vllm_fn(model_dir: str):
         disable_log_stats=True,
     )
     engine = AsyncLLMEngine.from_engine_args(engine_args)
-    tokenizer = asyncio.get_event_loop().run_until_complete(engine.get_tokenizer())  # safe — called before asyncio.run()
+    tokenizer = engine.get_tokenizer()
 
     async def infer_async(messages: list[dict], max_tokens: int = 4096, presence_penalty: float = 1.5) -> str:
         prompt = _apply_chat_template(messages, tokenizer)
