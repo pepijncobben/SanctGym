@@ -349,7 +349,10 @@ def make_openai_fn(model_name: str):
             messages=messages,
             **extra,
         )
-        return completion.choices[0].message.content or ""
+        content = completion.choices[0].message.content
+        if not content:
+            print(f"[WARN] empty response from {model_name}: finish_reason={completion.choices[0].finish_reason}", flush=True)
+        return content or ""
 
     return infer_async
 
