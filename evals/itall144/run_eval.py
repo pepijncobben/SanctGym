@@ -559,6 +559,8 @@ def main() -> None:
     parser.add_argument("--max_episodes", type=int, default=None,
                         help="Cap total episodes (for smoke tests)")
     parser.add_argument("--presence_penalty", type=float, default=1.5)
+    parser.add_argument("--max_concurrent", type=int, default=50,
+                        help="Max concurrent episodes (limits open file descriptors). Default: 50.")
 
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model_dir", type=str)
@@ -614,13 +616,16 @@ def main() -> None:
         results = []
         n_total = len(rows)
         log_every = 10
+        sem = asyncio.Semaphore(args.max_concurrent)
+
+        async def run_with_sem(row):
+            async with sem:
+                return await run_episode(row, infer_fn,
+                                         max_tokens=args.max_tokens,
+                                         presence_penalty=args.presence_penalty)
+
         with open(out_file, "w") as f_out:
-            tasks = [
-                run_episode(row, infer_fn,
-                            max_tokens=args.max_tokens,
-                            presence_penalty=args.presence_penalty)
-                for row in rows
-            ]
+            tasks = [run_with_sem(row) for row in rows]
             for i, coro in enumerate(asyncio.as_completed(tasks)):
                 result = await coro
                 result["model"] = model_id
