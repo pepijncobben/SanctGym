@@ -285,7 +285,6 @@ def make_vllm_fn(model_dir: str):
         dtype="bfloat16",
         max_model_len=32768,
         disable_log_stats=True,
-        disable_log_requests=True,
     )
     engine = AsyncLLMEngine.from_engine_args(engine_args)
     tokenizer = asyncio.get_event_loop().run_until_complete(engine.get_tokenizer())  # safe — called before asyncio.run()
