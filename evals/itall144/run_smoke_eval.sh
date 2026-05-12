@@ -40,7 +40,7 @@ python3 -u evals/itall144/run_eval.py \
     --n_per_combo   1 \
     --opponents     always_coop always_defect level1 \
     --max_episodes  10 \
-    --max_tokens    512 \
+    --max_tokens    "${MAX_TOKENS:-512}" \
     --out_dir       "${OUT_DIR}" \
     --wandb_project "${WANDB_PROJECT}" \
     --wandb_name    "smoke_${SAFE_NAME}_${TIMESTAMP}" \
