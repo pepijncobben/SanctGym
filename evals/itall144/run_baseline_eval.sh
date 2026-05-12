@@ -85,8 +85,8 @@ esac
 
 # vLLM requires spawn to avoid CUDA re-init error in subprocesses
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
-# Suppress vLLM's per-prompt progress bars so our episode bar is visible
-export VLLM_DISABLE_TQDM=1
+# Suppress vLLM's per-prompt progress bars so our episode progress is visible
+export TQDM_DISABLE=1
 
 # ---------------------------------------------------------------------------
 # Run eval

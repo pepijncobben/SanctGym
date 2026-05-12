@@ -561,7 +561,8 @@ def main() -> None:
             f_out.write(json.dumps(result, ensure_ascii=False) + "\n")
             f_out.flush()
 
-            if (i + 1) % 10 == 0 or (i + 1) == n_total:
+            log_every = max(1, min(10, n_total // 10))
+            if (i + 1) % log_every == 0 or (i + 1) == n_total:
                 elapsed = time.time() - t0
                 eps_per_s = (i + 1) / elapsed
                 eta = (n_total - i - 1) / eps_per_s if eps_per_s > 0 else 0
