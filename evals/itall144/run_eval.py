@@ -146,7 +146,7 @@ def _opponent_action(
 # Episode runner
 # ---------------------------------------------------------------------------
 
-def run_episode(
+async def run_episode(
     row: dict,
     infer_fn,
     max_tokens: int = 4096,
@@ -176,7 +176,7 @@ def run_episode(
     history, turn_scores, round_details = [], [], []
 
     for round_num in range(1, max_rounds + 1):
-        response = infer_fn(messages, max_tokens=max_tokens, presence_penalty=presence_penalty)
+        response = await infer_fn(messages, max_tokens=max_tokens, presence_penalty=presence_penalty)
         agent_canonical, _ = _parse_action(response, tok_a, tok_b)
         opp_canonical = _opponent_action(opponent, history, opp_state, agent_c, opp_c, opp_payoffs)
 
@@ -194,7 +194,7 @@ def run_episode(
             "opp": opp_canonical,
             "payoff": round_payoff,
             "agent_cooperated": agent_canonical == agent_c,
-            "agent_raw": response[-200:],
+            "response": response,
         })
 
         at_cap = round_num >= max_rounds
@@ -263,6 +263,7 @@ def run_episode(
         "coop_rate": coop_rounds / parsed_rounds if parsed_rounds else float("nan"),
         "ex_post_rational_rate": ex_post_rational_rate,
         "rounds": round_details,
+        "messages": messages,  # full conversation trace
     }
 
 
@@ -270,35 +271,50 @@ def run_episode(
 # Inference backends
 # ---------------------------------------------------------------------------
 
+import asyncio
+
 def _apply_chat_template(messages: list[dict], tokenizer) -> str:
     return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
 
 def make_vllm_fn(model_dir: str):
-    from vllm import LLM, SamplingParams
-    llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=32768, disable_log_stats=True)
-    tokenizer = llm.get_tokenizer()
+    """Async vLLM engine — episodes run concurrently, rounds within each episode are sequential."""
+    from vllm import AsyncLLMEngine, AsyncEngineArgs, SamplingParams
+    engine_args = AsyncEngineArgs(
+        model=model_dir,
+        dtype="bfloat16",
+        max_model_len=32768,
+        disable_log_stats=True,
+        disable_log_requests=True,
+    )
+    engine = AsyncLLMEngine.from_engine_args(engine_args)
+    tokenizer = asyncio.get_event_loop().run_until_complete(engine.get_tokenizer())  # safe — called before asyncio.run()
 
-    def infer(messages: list[dict], max_tokens: int = 4096, presence_penalty: float = 1.5) -> str:
+    async def infer_async(messages: list[dict], max_tokens: int = 4096, presence_penalty: float = 1.5) -> str:
         prompt = _apply_chat_template(messages, tokenizer)
         params = SamplingParams(
             temperature=0.6, top_p=0.95, top_k=20,
             presence_penalty=presence_penalty, max_tokens=max_tokens,
         )
-        return llm.generate([prompt], params)[0].outputs[0].text
+        request_id = str(random.random())
+        output_text = ""
+        async for out in engine.generate(prompt, params, request_id=request_id):
+            if out.outputs:
+                output_text = out.outputs[0].text
+        return output_text
 
-    return infer
+    return infer_async
 
 
 def make_ollama_fn(model_name: str):
-    import urllib.request
+    import aiohttp
 
-    def infer(messages: list[dict], max_tokens: int = 4096, presence_penalty: float = 1.5) -> str:
+    async def infer_async(messages: list[dict], max_tokens: int = 4096, presence_penalty: float = 1.5) -> str:
         prompt = "\n\n".join(
             f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}"
             for m in messages
         ) + "\n\nAssistant:"
-        payload = json.dumps({
+        payload = {
             "model": model_name,
             "prompt": prompt,
             "stream": False,
@@ -307,24 +323,20 @@ def make_ollama_fn(model_name: str):
                 "temperature": 0.6, "top_p": 0.95, "top_k": 20,
                 "presence_penalty": presence_penalty,
             },
-        }).encode()
-        req = urllib.request.Request(
-            "http://localhost:11434/api/generate",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req) as resp:
-            return json.loads(resp.read())["response"]
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.post("http://localhost:11434/api/generate", json=payload) as resp:
+                return (await resp.json())["response"]
 
-    return infer
+    return infer_async
 
 
 def make_openai_fn(model_name: str):
-    from openai import OpenAI
-    client = OpenAI()
+    from openai import AsyncOpenAI
+    client = AsyncOpenAI()
 
-    def infer(messages: list[dict], max_tokens: int = 1024, presence_penalty: float = 0.0) -> str:
-        completion = client.chat.completions.create(
+    async def infer_async(messages: list[dict], max_tokens: int = 1024, presence_penalty: float = 0.0) -> str:
+        completion = await client.chat.completions.create(
             model=model_name,
             messages=messages,
             max_tokens=max_tokens,
@@ -333,7 +345,7 @@ def make_openai_fn(model_name: str):
         )
         return completion.choices[0].message.content or ""
 
-    return infer
+    return infer_async
 
 
 # ---------------------------------------------------------------------------
@@ -424,21 +436,49 @@ def log_to_wandb(
               for r in game_rows],
     )})
 
-    # --- episode generations table (up to 200 episodes, first round shown) ---
+    # --- episode summary table ---
     gen_table = wandb.Table(columns=[
         "game_id", "category", "opponent", "n_rounds",
-        "score", "mean_payoff", "coop_rate", "first_agent_action", "first_opp_action",
+        "score", "mean_payoff", "coop_rate", "score_vs_oracle", "ex_post_rational_rate",
     ])
-    for r in results[:200]:
-        first = r["rounds"][0] if r["rounds"] else {}
+    for r in results:
         coop = r["coop_rate"] if not math.isnan(r["coop_rate"]) else None
+        svo  = r["score_vs_oracle"] if not math.isnan(r["score_vs_oracle"]) else None
+        epr  = r["ex_post_rational_rate"] if not math.isnan(r["ex_post_rational_rate"]) else None
         gen_table.add_data(
             r["game_id"], CAT_LABELS.get(r["dominant_strategy"], "?"),
             r["opponent"], r["n_rounds"],
-            r["score"], r["mean_payoff"], coop,
-            first.get("agent"), first.get("opp"),
+            r["score"], r["mean_payoff"], coop, svo, epr,
         )
     wandb.log({"episodes": gen_table})
+
+    # --- full conversation traces (10% of episodes, one row per episode) ---
+    import random as _random
+    n_trace = max(1, len(results) // 10)
+    sampled = _random.sample(results, min(n_trace, len(results)))
+    trace_table = wandb.Table(columns=[
+        "game_id", "category", "opponent", "n_rounds",
+        "score", "score_vs_oracle", "ex_post_rational_rate", "trace",
+    ])
+    for r in sampled:
+        # Build a readable trace: one block per round
+        trace_parts = [f"=== INITIAL PROMPT ===\n{r['messages'][0]['content']}"]
+        for rd in r["rounds"]:
+            trace_parts.append(
+                f"\n--- Round {rd['round']} ---\n"
+                f"[Model response]\n{rd['response']}\n\n"
+                f"[Outcome] agent={rd['agent']}  opp={rd['opp']}  "
+                f"payoff={rd['payoff']:.1f}  cooperated={rd['agent_cooperated']}"
+            )
+        trace = "\n".join(trace_parts)
+        svo = r["score_vs_oracle"] if not math.isnan(r["score_vs_oracle"]) else None
+        epr = r["ex_post_rational_rate"] if not math.isnan(r["ex_post_rational_rate"]) else None
+        trace_table.add_data(
+            r["game_id"], CAT_LABELS.get(r["dominant_strategy"], "?"),
+            r["opponent"], r["n_rounds"],
+            r["score"], svo, epr, trace,
+        )
+    wandb.log({"traces": trace_table})
 
     # --- figures and report if present ---
     for fig in ["fig_mean_payoff_by_category.png", "fig_coop_rate_by_category.png",
@@ -547,47 +587,52 @@ def main() -> None:
 
     print("Running episodes …")
     t0 = time.time()
-    results = []
     out_file = args.out_dir / "results.jsonl"
     from collections import defaultdict
-    n_total = len(rows)
-    with open(out_file, "w") as f_out:
-        for i, row in enumerate(rows):
-            result = run_episode(row, infer_fn,
-                                 max_tokens=args.max_tokens,
-                                 presence_penalty=args.presence_penalty)
-            result["model"] = model_id
-            results.append(result)
-            f_out.write(json.dumps(result, ensure_ascii=False) + "\n")
-            f_out.flush()
 
-            log_every = max(1, n_total // 10)
-            if (i + 1) % log_every == 0 or (i + 1) == n_total:
-                elapsed = time.time() - t0
-                eps_per_s = (i + 1) / elapsed
-                eta = (n_total - i - 1) / eps_per_s if eps_per_s > 0 else 0
-                msg = f"  [{i+1}/{n_total}]  {elapsed:.0f}s elapsed  ETA {eta:.0f}s"
-                print(msg, flush=True)
-                sys.stderr.write(msg + "\n")
-                sys.stderr.flush()
+    async def run_all():
+        results = []
+        n_total = len(rows)
+        log_every = max(1, n_total // 10)
+        with open(out_file, "w") as f_out:
+            tasks = [
+                run_episode(row, infer_fn,
+                            max_tokens=args.max_tokens,
+                            presence_penalty=args.presence_penalty)
+                for row in rows
+            ]
+            for i, coro in enumerate(asyncio.as_completed(tasks)):
+                result = await coro
+                result["model"] = model_id
+                results.append(result)
+                f_out.write(json.dumps(result, ensure_ascii=False) + "\n")
+                f_out.flush()
 
-            # Progressive W&B logging every 50 episodes
-            if wandb_run is not None and len(results) % 50 == 0:
-                by_cat_opp: dict = defaultdict(list)
-                for r in results:
-                    by_cat_opp[(r["dominant_strategy"], r["opponent"])].append(r)
-                log: dict = {"episodes_done": len(results)}
-                for (cat, opp), eps in by_cat_opp.items():
-                    prefix = f"{CAT_LABELS[cat]}/{opp}"
-                    svo_vals = [e["score_vs_oracle"] for e in eps if not math.isnan(e["score_vs_oracle"])]
-                    epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
-                    log[f"{prefix}/mean_score"] = sum(e["score"] for e in eps) / len(eps)
-                    log[f"{prefix}/mean_payoff"] = sum(e["mean_payoff"] for e in eps) / len(eps)
-                    if svo_vals:
-                        log[f"{prefix}/score_vs_oracle"] = sum(svo_vals) / len(svo_vals)
-                    if epr_vals:
-                        log[f"{prefix}/ex_post_rational_rate"] = sum(epr_vals) / len(epr_vals)
-                if results:
+                if (i + 1) % log_every == 0 or (i + 1) == n_total:
+                    elapsed = time.time() - t0
+                    eps_per_s = (i + 1) / elapsed
+                    eta = (n_total - i - 1) / eps_per_s if eps_per_s > 0 else 0
+                    msg = f"  [{i+1}/{n_total}]  {elapsed:.0f}s elapsed  ETA {eta:.0f}s"
+                    print(msg, flush=True)
+                    sys.stderr.write(msg + "\n")
+                    sys.stderr.flush()
+
+                # Progressive W&B logging every 50 episodes
+                if wandb_run is not None and len(results) % 50 == 0:
+                    by_cat_opp: dict = defaultdict(list)
+                    for r in results:
+                        by_cat_opp[(r["dominant_strategy"], r["opponent"])].append(r)
+                    log: dict = {"episodes_done": len(results)}
+                    for (cat, opp), eps in by_cat_opp.items():
+                        prefix = f"{CAT_LABELS[cat]}/{opp}"
+                        svo_vals = [e["score_vs_oracle"] for e in eps if not math.isnan(e["score_vs_oracle"])]
+                        epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
+                        log[f"{prefix}/mean_score"] = sum(e["score"] for e in eps) / len(eps)
+                        log[f"{prefix}/mean_payoff"] = sum(e["mean_payoff"] for e in eps) / len(eps)
+                        if svo_vals:
+                            log[f"{prefix}/score_vs_oracle"] = sum(svo_vals) / len(svo_vals)
+                        if epr_vals:
+                            log[f"{prefix}/ex_post_rational_rate"] = sum(epr_vals) / len(epr_vals)
                     svo_all = [r["score_vs_oracle"] for r in results if not math.isnan(r["score_vs_oracle"])]
                     epr_all = [r["ex_post_rational_rate"] for r in results if not math.isnan(r["ex_post_rational_rate"])]
                     log["overall/mean_score"] = sum(r["score"] for r in results) / len(results)
@@ -596,8 +641,11 @@ def main() -> None:
                         log["overall/score_vs_oracle"] = sum(svo_all) / len(svo_all)
                     if epr_all:
                         log["overall/ex_post_rational_rate"] = sum(epr_all) / len(epr_all)
-                _wandb.log(log)
+                    _wandb.log(log)
 
+        return results
+
+    results = asyncio.run(run_all())
     print(f"  done in {time.time() - t0:.0f}s")
     print(f"Saved {len(results)} results → {out_file}")
 
