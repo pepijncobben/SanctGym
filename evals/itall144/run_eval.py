@@ -176,7 +176,11 @@ async def run_episode(
     history, turn_scores, round_details = [], [], []
 
     for round_num in range(1, max_rounds + 1):
-        response = await infer_fn(messages, max_tokens=max_tokens, presence_penalty=presence_penalty)
+        try:
+            response = await infer_fn(messages, max_tokens=max_tokens, presence_penalty=presence_penalty)
+        except Exception as e:
+            print(f"[WARN] infer_fn error on game={game_id} opp={opponent} round={round_num}: {e}", flush=True)
+            break
         agent_canonical, _ = _parse_action(response, tok_a, tok_b)
         opp_canonical = _opponent_action(opponent, history, opp_state, agent_c, opp_c, opp_payoffs)
 

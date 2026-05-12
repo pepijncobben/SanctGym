@@ -45,7 +45,7 @@ SEED="${SEED:-42}"
 WANDB_PROJECT="${WANDB_PROJECT:-itall144_eval}"
 
 if [[ "${MODEL_BACKEND}" == "openai" ]]; then
-    MAX_TOKENS="${MAX_TOKENS:-1024}"
+    MAX_TOKENS="${MAX_TOKENS:-16000}"
 else
     MAX_TOKENS="${MAX_TOKENS:-4096}"
 fi
