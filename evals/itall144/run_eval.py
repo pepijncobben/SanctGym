@@ -496,6 +496,8 @@ def main() -> None:
     parser.add_argument("--opponents", nargs="+", default=OPPONENTS, choices=OPPONENTS)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max_tokens", type=int, default=4096)
+    parser.add_argument("--max_episodes", type=int, default=None,
+                        help="Cap total episodes (for smoke tests)")
     parser.add_argument("--presence_penalty", type=float, default=1.5)
 
     group = parser.add_mutually_exclusive_group(required=True)
@@ -518,6 +520,10 @@ def main() -> None:
         print(f"Generating {args.n_per_combo} samples per combo × 144 games × {len(args.opponents)} opponents …")
         rows = generate_samples(args.n_per_combo, args.opponents, args.seed)
     print(f"  {len(rows)} episodes total")
+
+    if args.max_episodes is not None:
+        rows = rows[:args.max_episodes]
+        print(f"  (capped to {len(rows)} episodes for smoke test)")
 
     if args.model_dir:
         infer_fn = make_vllm_fn(args.model_dir)
@@ -559,7 +565,10 @@ def main() -> None:
                 elapsed = time.time() - t0
                 eps_per_s = (i + 1) / elapsed
                 eta = (n_total - i - 1) / eps_per_s if eps_per_s > 0 else 0
-                print(f"  [{i+1}/{n_total}]  {elapsed:.0f}s elapsed  ETA {eta:.0f}s", flush=True)
+                msg = f"  [{i+1}/{n_total}]  {elapsed:.0f}s elapsed  ETA {eta:.0f}s"
+                print(msg, flush=True)
+                sys.stderr.write(msg + "\n")
+                sys.stderr.flush()
 
             # Progressive W&B logging every 50 episodes
             if wandb_run is not None and len(results) % 50 == 0:
