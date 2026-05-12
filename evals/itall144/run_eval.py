@@ -611,10 +611,7 @@ def main() -> None:
                     elapsed = time.time() - t0
                     eps_per_s = (i + 1) / elapsed
                     eta = (n_total - i - 1) / eps_per_s if eps_per_s > 0 else 0
-                    msg = f"  [{i+1}/{n_total}]  {elapsed:.0f}s elapsed  ETA {eta:.0f}s"
-                    print(msg, flush=True)
-                    sys.stderr.write(msg + "\n")
-                    sys.stderr.flush()
+                    print(f"  [{i+1}/{n_total}]  {elapsed:.0f}s elapsed  ETA {eta:.0f}s", flush=True)
 
                 # Progressive W&B logging every 50 episodes
                 if wandb_run is not None and len(results) % 50 == 0:
