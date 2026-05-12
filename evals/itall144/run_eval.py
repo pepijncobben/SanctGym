@@ -339,12 +339,15 @@ def make_openai_fn(model_name: str):
 
     async def infer_async(messages: list[dict], max_tokens: int = 1024, presence_penalty: float = 0.0) -> str:
         new_model = model_name.startswith("gpt-5") or model_name.startswith("o")
-        extra = {"max_completion_tokens": max_tokens} if new_model else {"max_tokens": max_tokens, "temperature": 0.0}
+        extra = (
+            {"max_completion_tokens": max_tokens}
+            if new_model else
+            {"max_tokens": max_tokens, "temperature": 0.0, "presence_penalty": presence_penalty}
+        )
         completion = await client.chat.completions.create(
             model=model_name,
             messages=messages,
             **extra,
-            presence_penalty=presence_penalty,
         )
         return completion.choices[0].message.content or ""
 
