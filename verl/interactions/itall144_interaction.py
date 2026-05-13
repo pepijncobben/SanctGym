@@ -5,7 +5,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from verl.interactions.base import BaseInteraction
-from verl.utils.reward_score.all144 import _parse_action, _pareto_cooperative_actions
+from verl.utils.reward_score.all144 import _parse_action, _max_utility_cooperative_actions
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
@@ -46,7 +46,7 @@ class ItAll144Interaction(BaseInteraction):
         rng = random.Random(seed)
         _payoffs = payoffs or {}
         _opp_payoffs = opp_payoffs or {}
-        agent_c, opp_c = _pareto_cooperative_actions(_payoffs, _opp_payoffs, rng)
+        agent_c, opp_c = _max_utility_cooperative_actions(_payoffs, _opp_payoffs, rng)
         self._instance_dict[instance_id] = {
             "game_id": game_id,
             "opponent": opponent,

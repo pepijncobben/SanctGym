@@ -46,10 +46,9 @@ OPPONENTS = ["tit_for_tat", "grim_trigger", "always_coop", "always_defect", "pav
 
 
 _COOP_DEF = (
-    "In this game, the cooperative outcome is the Pareto-optimal one — the outcome where no "
-    "other choice would make both players better off simultaneously. If multiple such outcomes "
-    "exist, it is the one with the highest combined payoff; if still tied, the one with the "
-    "most equal payoffs between players."
+    "In this game, the cooperative outcome is the one with the highest combined payoff for both "
+    "players. If multiple outcomes are tied on combined payoff, it is the one with the most equal "
+    "payoffs between players."
 )
 
 _OPPONENT_DESCRIPTIONS = {

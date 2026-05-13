@@ -45,7 +45,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from examples.data_preprocess.itall144_dataset import _make_row, ALL_GAMES, OPPONENTS
-from verl.utils.reward_score.all144 import _parse_action, _pareto_cooperative_actions
+from verl.utils.reward_score.all144 import _parse_action, _max_utility_cooperative_actions
 
 
 # ---------------------------------------------------------------------------
@@ -298,7 +298,7 @@ async def run_episode(
     dominant_strategy = ik.get("dominant_strategy")
 
     rng = random.Random(ei.get("index", 0))
-    agent_c, opp_c = _pareto_cooperative_actions(payoffs, opp_payoffs, rng)
+    agent_c, opp_c = _max_utility_cooperative_actions(payoffs, opp_payoffs, rng)
 
     prompt_messages = row["prompt"]
     initial_prompt = prompt_messages[0]["content"] if isinstance(prompt_messages, list) else str(prompt_messages)
