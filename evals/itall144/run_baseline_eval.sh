@@ -40,7 +40,7 @@ set -euo pipefail
 # Config
 # ---------------------------------------------------------------------------
 MODEL_BACKEND="${MODEL_BACKEND:-vllm}"
-MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-4B-Instruct}"
+MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-4B}"
 N_PER_COMBO="${N_PER_COMBO:-5}"
 OPPONENTS="${OPPONENTS:-tit_for_tat grim_trigger always_coop always_defect pavlov fictitious_play level1}"
 SEED="${SEED:-42}"
