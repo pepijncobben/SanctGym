@@ -154,8 +154,13 @@ def _optimal_score(
     opp_c: str,
     delta: float,
     max_rounds: int,
+    n_rounds: int | None = None,
 ) -> float:
-    """Compute the expected total payoff of the optimal agent policy via DP.
+    """Compute the optimal total payoff via DP.
+
+    If n_rounds is given, compute the optimal for exactly n_rounds rounds
+    (delta=1 for all but the last round) — eliminates game-length variance
+    from score_vs_optimal. Otherwise use the stochastic horizon with delta.
 
     State representation per opponent:
       always_coop / always_defect / level1 : () — stateless
@@ -253,10 +258,12 @@ def _optimal_score(
     # memoizing with a dict keyed by (round_num, opp_state).
     from functools import lru_cache
 
+    horizon = n_rounds if n_rounds is not None else max_rounds
+
     @lru_cache(maxsize=None)
     def V(round_num: int, opp_state) -> float:
-        """Expected optimal total payoff from round_num onward given opp_state."""
-        if round_num > max_rounds:
+        """Optimal total payoff from round_num onward given opp_state."""
+        if round_num > horizon:
             return 0.0
         best = -float("inf")
         for a_label in ("C", "D"):
@@ -264,8 +271,10 @@ def _optimal_score(
             a_canon = agent_c if a_label == "C" else agent_d
             o_canon = opp_c if o_label == "C" else opp_d
             r = agent_payoff(a_canon, o_canon)
-            # Game continues with prob delta, terminates with prob 1-delta
-            future = delta * V(round_num + 1, next_opp_state)
+            # If n_rounds given: deterministic horizon (continue until last round)
+            # Otherwise: stochastic horizon with delta
+            d = 1.0 if (n_rounds is not None and round_num < horizon) else delta
+            future = d * V(round_num + 1, next_opp_state)
             best = max(best, r + future)
         return best
 
@@ -385,9 +394,9 @@ async def run_episode(
     # score_vs_oracle: fraction of ex-post best-response payoff achieved (hindsight metric)
     score_vs_oracle = total / oracle_score if oracle_score > 0 else float("nan")
 
-    # score_vs_optimal: fraction of DP-optimal expected payoff achieved (forward-looking metric)
+    # score_vs_optimal: DP-optimal for the exact n rounds actually played (no game-length variance)
     optimal = _optimal_score(
-        opponent, payoffs, opp_payoffs, agent_c, opp_c, delta, max_rounds
+        opponent, payoffs, opp_payoffs, agent_c, opp_c, delta, max_rounds, n_rounds=n
     )
     score_vs_optimal = total / optimal if optimal > 0 else float("nan")
 
