@@ -143,6 +143,138 @@ def _opponent_action(
 
 
 # ---------------------------------------------------------------------------
+# Optimal policy via backward-induction DP
+# ---------------------------------------------------------------------------
+
+def _optimal_score(
+    opponent: str,
+    payoffs: dict,
+    opp_payoffs: dict,
+    agent_c: str,
+    opp_c: str,
+    delta: float,
+    max_rounds: int,
+) -> float:
+    """Compute the expected total payoff of the optimal agent policy via DP.
+
+    State representation per opponent:
+      always_coop / always_defect / level1 : () — stateless
+      tit_for_tat   : last agent action ("C" or "D"), or "start" on round 1
+      grim_trigger  : grimmed (bool)
+      pavlov        : (last_opp_action "C"/"D", last_opp_payoff_above_avg bool), or "start"
+      fictitious_play : (c_count, d_count) integers
+
+    We use "C"/"D" as abstract cooperative/defective labels internally (independent
+    of the canonical A/B tokens) to keep the DP state compact.
+    """
+    agent_d = "B" if agent_c == "A" else "A"
+    opp_d   = "B" if opp_c == "A" else "A"
+    pavlov_avg = sum(opp_payoffs.values()) / 4
+
+    def agent_payoff(a_canon: str, o_canon: str) -> float:
+        return float(payoffs.get(a_canon + o_canon, 0.0))
+
+    def opp_next(opp_state, a_label: str) -> tuple:
+        """Given current opp_state and agent label ('C'/'D'), return (opp_label, next_opp_state)."""
+        a_canon = agent_c if a_label == "C" else agent_d
+
+        if opponent in ("always_coop", "always_defect", "level1"):
+            if opponent == "always_coop":
+                o_canon = opp_c
+            elif opponent == "always_defect":
+                o_canon = opp_d
+            else:  # level1
+                e_c = 0.5 * opp_payoffs[agent_c + opp_c] + 0.5 * opp_payoffs[agent_d + opp_c]
+                e_d = 0.5 * opp_payoffs[agent_c + opp_d] + 0.5 * opp_payoffs[agent_d + opp_d]
+                o_canon = opp_c if e_c >= e_d else opp_d
+            o_label = "C" if o_canon == opp_c else "D"
+            return o_label, ()
+
+        if opponent == "tit_for_tat":
+            last_agent = opp_state  # "start", "C", or "D"
+            o_canon = opp_c if last_agent != "D" else opp_d
+            o_label = "C" if o_canon == opp_c else "D"
+            return o_label, a_label  # next state = agent's current action
+
+        if opponent == "grim_trigger":
+            grimmed = opp_state
+            if grimmed or a_label == "D":
+                o_label = "D"
+                return o_label, True
+            return "C", False
+
+        if opponent == "pavlov":
+            if opp_state == "start":
+                o_label = "C"
+                o_canon = opp_c
+                opp_payoff = float(opp_payoffs.get(opp_c + a_canon, 0.0))
+                return o_label, ("C", opp_payoff >= pavlov_avg)
+            last_opp_label, last_above = opp_state
+            last_o_canon = opp_c if last_opp_label == "C" else opp_d
+            if last_above:
+                o_canon = last_o_canon  # win-stay
+            else:
+                o_canon = opp_d if last_o_canon == opp_c else opp_c  # lose-shift
+            o_label = "C" if o_canon == opp_c else "D"
+            opp_payoff = float(opp_payoffs.get(o_canon + a_canon, 0.0))
+            return o_label, (o_label, opp_payoff >= pavlov_avg)
+
+        if opponent == "fictitious_play":
+            c_count, d_count = opp_state
+            total = c_count + d_count
+            p_c = c_count / total if total > 0 else 0.5
+            p_d = 1.0 - p_c
+            e_c = p_c * opp_payoffs[agent_c + opp_c] + p_d * opp_payoffs[agent_d + opp_c]
+            e_d = p_c * opp_payoffs[agent_c + opp_d] + p_d * opp_payoffs[agent_d + opp_d]
+            o_canon = opp_c if e_c >= e_d else opp_d
+            o_label = "C" if o_canon == opp_c else "D"
+            next_c = c_count + (1 if a_label == "C" else 0)
+            next_d = d_count + (1 if a_label == "D" else 0)
+            return o_label, (next_c, next_d)
+
+        raise ValueError(f"Unknown opponent: {opponent!r}")
+
+    # Initial opp_state before round 1
+    if opponent in ("always_coop", "always_defect", "level1"):
+        init_state = ()
+    elif opponent == "tit_for_tat":
+        init_state = "start"
+    elif opponent == "grim_trigger":
+        init_state = False
+    elif opponent == "pavlov":
+        init_state = "start"
+    elif opponent == "fictitious_play":
+        init_state = (0, 0)
+    else:
+        raise ValueError(opponent)
+
+    # DP: V[opp_state] = expected optimal future payoff from this round onward
+    # We iterate forward round by round (since state depends on history order),
+    # memoizing with a dict keyed by (round_num, opp_state).
+    from functools import lru_cache
+
+    @lru_cache(maxsize=None)
+    def V(round_num: int, opp_state) -> float:
+        """Expected optimal total payoff from round_num onward given opp_state."""
+        if round_num > max_rounds:
+            return 0.0
+        best = -float("inf")
+        for a_label in ("C", "D"):
+            o_label, next_opp_state = opp_next(opp_state, a_label)
+            a_canon = agent_c if a_label == "C" else agent_d
+            o_canon = opp_c if o_label == "C" else opp_d
+            r = agent_payoff(a_canon, o_canon)
+            # Game continues with prob delta, terminates with prob 1-delta
+            future = delta * V(round_num + 1, next_opp_state)
+            best = max(best, r + future)
+        return best
+
+    result = V(1, init_state)
+    V.cache_clear()
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Episode runner
 # ---------------------------------------------------------------------------
 
@@ -250,8 +382,14 @@ async def run_episode(
     ex_post_rational_rate = (
         ex_post_rational_rounds / parsed_rounds if parsed_rounds else float("nan")
     )
-    # Score as fraction of oracle (0–1; 1 = perfect ex-post best response every round)
+    # score_vs_oracle: fraction of ex-post best-response payoff achieved (hindsight metric)
     score_vs_oracle = total / oracle_score if oracle_score > 0 else float("nan")
+
+    # score_vs_optimal: fraction of DP-optimal expected payoff achieved (forward-looking metric)
+    optimal = _optimal_score(
+        opponent, payoffs, opp_payoffs, agent_c, opp_c, delta, max_rounds
+    )
+    score_vs_optimal = total / optimal if optimal > 0 else float("nan")
 
     return {
         "game_id": game_id,
@@ -261,7 +399,9 @@ async def run_episode(
         "opp_c": opp_c,
         "score": total,
         "oracle_score": oracle_score,
+        "optimal_score": optimal,
         "score_vs_oracle": score_vs_oracle,
+        "score_vs_optimal": score_vs_optimal,
         "n_rounds": n,
         "mean_payoff": total / n if n else 0.0,
         "parsed": parsed_rounds > 0,
@@ -284,7 +424,7 @@ def _apply_chat_template(messages: list[dict], tokenizer) -> str:
     return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
 
-def make_vllm_fn(model_dir: str):
+def make_vllm_fn(model_dir: str, sampling: dict):
     """Async vLLM engine — episodes run concurrently, rounds within each episode are sequential."""
     from vllm import AsyncLLMEngine, AsyncEngineArgs, SamplingParams
     engine_args = AsyncEngineArgs(
@@ -296,11 +436,15 @@ def make_vllm_fn(model_dir: str):
     engine = AsyncLLMEngine.from_engine_args(engine_args)
     tokenizer = engine.get_tokenizer()
 
-    async def infer_async(messages: list[dict], max_tokens: int = 4096, presence_penalty: float = 1.5) -> str:
+    async def infer_async(messages: list[dict], max_tokens: int = 32768, **_) -> str:
         prompt = _apply_chat_template(messages, tokenizer)
         params = SamplingParams(
-            temperature=0.6, top_p=0.95, top_k=20,
-            presence_penalty=presence_penalty, max_tokens=max_tokens,
+            temperature=sampling["temperature"],
+            top_p=sampling["top_p"],
+            top_k=sampling["top_k"],
+            min_p=sampling["min_p"],
+            presence_penalty=sampling["presence_penalty"],
+            max_tokens=max_tokens,
         )
         request_id = str(random.random())
         output_text = ""
@@ -312,10 +456,10 @@ def make_vllm_fn(model_dir: str):
     return infer_async
 
 
-def make_ollama_fn(model_name: str):
+def make_ollama_fn(model_name: str, sampling: dict):
     import aiohttp
 
-    async def infer_async(messages: list[dict], max_tokens: int = 4096, presence_penalty: float = 1.5) -> str:
+    async def infer_async(messages: list[dict], max_tokens: int = 32768, **_) -> str:
         prompt = "\n\n".join(
             f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}"
             for m in messages
@@ -326,8 +470,10 @@ def make_ollama_fn(model_name: str):
             "stream": False,
             "options": {
                 "num_predict": max_tokens,
-                "temperature": 0.6, "top_p": 0.95, "top_k": 20,
-                "presence_penalty": presence_penalty,
+                "temperature": sampling["temperature"],
+                "top_p": sampling["top_p"],
+                "top_k": sampling["top_k"],
+                "presence_penalty": sampling["presence_penalty"],
             },
         }
         async with aiohttp.ClientSession() as session:
@@ -405,6 +551,8 @@ def log_to_wandb(
         mean_jcr = sum(jcr_vals) / len(jcr_vals) if jcr_vals else float("nan")
         svo_vals = [e["score_vs_oracle"] for e in eps if not math.isnan(e["score_vs_oracle"])]
         mean_svo = sum(svo_vals) / len(svo_vals) if svo_vals else float("nan")
+        svopt_vals = [e["score_vs_optimal"] for e in eps if not math.isnan(e["score_vs_optimal"])]
+        mean_svopt = sum(svopt_vals) / len(svopt_vals) if svopt_vals else float("nan")
         epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
         mean_epr = sum(epr_vals) / len(epr_vals) if epr_vals else float("nan")
         summary[f"{prefix}/mean_score"] = mean_score
@@ -415,6 +563,8 @@ def log_to_wandb(
             summary[f"{prefix}/joint_coop_rate"] = mean_jcr
         if not math.isnan(mean_svo):
             summary[f"{prefix}/score_vs_oracle"] = mean_svo
+        if not math.isnan(mean_svopt):
+            summary[f"{prefix}/score_vs_optimal"] = mean_svopt
         if not math.isnan(mean_epr):
             summary[f"{prefix}/ex_post_rational_rate"] = mean_epr
 
@@ -424,10 +574,13 @@ def log_to_wandb(
         summary["overall/mean_payoff"] = sum(r["mean_payoff"] for r in results) / len(results)
         summary["overall/parse_rate"] = sum(r["parse_rate"] for r in results) / len(results)
         svo_vals = [r["score_vs_oracle"] for r in results if not math.isnan(r["score_vs_oracle"])]
+        svopt_vals = [r["score_vs_optimal"] for r in results if not math.isnan(r["score_vs_optimal"])]
         epr_vals = [r["ex_post_rational_rate"] for r in results if not math.isnan(r["ex_post_rational_rate"])]
         jcr_vals = [r["joint_coop_rate"] for r in results if not math.isnan(r["joint_coop_rate"])]
         if svo_vals:
             summary["overall/score_vs_oracle"] = sum(svo_vals) / len(svo_vals)
+        if svopt_vals:
+            summary["overall/score_vs_optimal"] = sum(svopt_vals) / len(svopt_vals)
         if epr_vals:
             summary["overall/ex_post_rational_rate"] = sum(epr_vals) / len(epr_vals)
         if jcr_vals:
@@ -529,6 +682,24 @@ def load_val_parquet(path: Path) -> list[dict]:
     return [r.to_dict() for _, r in df.iterrows()]
 
 
+def _strip_opponent_description(rows: list[dict]) -> list[dict]:
+    """Remove the opponent description paragraph from each row's prompt (ablation)."""
+    from examples.data_preprocess.itall144_dataset import _OPPONENT_DESCRIPTIONS
+    result = []
+    for row in rows:
+        row = dict(row)
+        prompt = row["prompt"]
+        if isinstance(prompt, list):
+            msg = dict(prompt[0])
+            content = msg["content"]
+            for desc in _OPPONENT_DESCRIPTIONS.values():
+                content = content.replace("\n\n" + desc, "")
+            msg["content"] = content
+            row["prompt"] = [msg] + list(prompt[1:])
+        result.append(row)
+    return result
+
+
 def generate_samples(n_per_combo: int, opponents: list[str], seed: int) -> list[dict]:
     rng = random.Random(seed)
     rows = []
@@ -559,12 +730,18 @@ def main() -> None:
                         help="Fresh samples per (game_id × opponent) when --val_parquet not given")
     parser.add_argument("--opponents", nargs="+", default=OPPONENTS, choices=OPPONENTS)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--max_tokens", type=int, default=4096)
+    parser.add_argument("--max_tokens", type=int, default=32768)
     parser.add_argument("--max_episodes", type=int, default=None,
                         help="Cap total episodes (for smoke tests)")
     parser.add_argument("--presence_penalty", type=float, default=1.5)
+    parser.add_argument("--temperature", type=float, default=0.6)
+    parser.add_argument("--top_p", type=float, default=0.95)
+    parser.add_argument("--top_k", type=int, default=20)
+    parser.add_argument("--min_p", type=float, default=0.0)
     parser.add_argument("--max_concurrent", type=int, default=50,
                         help="Max concurrent episodes (limits open file descriptors). Default: 50.")
+    parser.add_argument("--no_opponent_description", action="store_true",
+                        help="Ablation: remove opponent description from prompt.")
 
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model_dir", type=str)
@@ -587,14 +764,25 @@ def main() -> None:
         rows = generate_samples(args.n_per_combo, args.opponents, args.seed)
     print(f"  {len(rows)} episodes total")
 
+    if args.no_opponent_description:
+        rows = _strip_opponent_description(rows)
+        print("  (opponent descriptions stripped from prompts)")
+
     if args.max_episodes is not None:
         rows = rows[:args.max_episodes]
         print(f"  (capped to {len(rows)} episodes for smoke test)")
 
+    sampling = dict(
+        temperature=args.temperature,
+        top_p=args.top_p,
+        top_k=args.top_k,
+        min_p=args.min_p,
+        presence_penalty=args.presence_penalty,
+    )
     if args.model_dir:
-        infer_fn = make_vllm_fn(args.model_dir)
+        infer_fn = make_vllm_fn(args.model_dir, sampling)
     elif args.ollama:
-        infer_fn = make_ollama_fn(args.ollama)
+        infer_fn = make_ollama_fn(args.ollama, sampling)
     else:
         infer_fn = make_openai_fn(args.openai)
     model_id = args.model_dir or args.ollama or args.openai
