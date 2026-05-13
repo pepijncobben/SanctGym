@@ -202,11 +202,14 @@ def _optimal_score(
             return o_label, a_label  # next state = agent's current action
 
         if opponent == "grim_trigger":
+            # Real game: state encodes whether agent defected in the *previous* round.
+            # If grimmed (agent defected last round or earlier), defect forever.
+            # Otherwise cooperate. Next state = grimmed if agent defects this round.
             grimmed = opp_state
-            if grimmed or a_label == "D":
-                o_label = "D"
-                return o_label, True
-            return "C", False
+            if grimmed:
+                return "D", True
+            next_grimmed = (a_label == "D")
+            return "C", next_grimmed
 
         if opponent == "pavlov":
             if opp_state == "start":
