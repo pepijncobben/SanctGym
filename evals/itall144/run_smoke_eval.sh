@@ -10,7 +10,7 @@
 set -euo pipefail
 
 MODEL_BACKEND="${MODEL_BACKEND:-vllm}"
-MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-4B-Instruct}"
+MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-4B}"
 OPPONENTS="${OPPONENTS:-tit_for_tat grim_trigger always_coop always_defect pavlov fictitious_play level1}"
 WANDB_PROJECT="${WANDB_PROJECT:-itall144_eval}"
 
