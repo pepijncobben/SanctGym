@@ -349,15 +349,21 @@ async def run_episode(
 
         agent_tok = (tok_a if agent_canonical == "A" else tok_b) if agent_canonical else "?"
         opp_tok = tok_a if opp_canonical == "A" else tok_b
+        parse_warning = (
+            "Your response could not be parsed (reasoning may have been cut off). "
+            "The defect action was assigned and you received 0 payoff this round.\n"
+        ) if agent_canonical is None else ""
 
         if should_terminate:
             feedback = (
+                f"{parse_warning}"
                 f"Round {round_num} result: You chose {agent_tok}, "
                 f"opponent chose {opp_tok}. "
                 f"Your payoff this round: {round_payoff:.1f}.\n\nGame over."
             )
         else:
             feedback = (
+                f"{parse_warning}"
                 f"Round {round_num} result: You chose {agent_tok}, "
                 f"opponent chose {opp_tok}. "
                 f"Your payoff this round: {round_payoff:.1f}.\n\n"
