@@ -9,28 +9,30 @@
 #   --ollama     <model_name>  Ollama (local)
 #   --openai     <model_name>  OpenAI API (needs OPENAI_API_KEY)
 #
-# Usage — Qwen3-4B base (RunPod):
+# Usage — Qwen3-4B-Instruct (RunPod):
 #   bash evals/itall144/run_baseline_eval.sh
 #
 # Usage — OpenAI model:
-#   MODEL_BACKEND=openai MODEL_NAME=gpt-4o-mini bash evals/itall144/run_baseline_eval.sh
+#   MODEL_BACKEND=openai MODEL_NAME=gpt-5 bash evals/itall144/run_baseline_eval.sh
 #
-# Usage — Ollama local model:
-#   MODEL_BACKEND=ollama MODEL_NAME=qwen3:4b bash evals/itall144/run_baseline_eval.sh
+# Usage — ablation (no opponent description):
+#   NO_OPPONENT_DESCRIPTION=1 bash evals/itall144/run_baseline_eval.sh
 #
 # Required env vars:
 #   WANDB_API_KEY   — set to enable W&B logging (skipped if absent)
 #   OPENAI_API_KEY  — required when MODEL_BACKEND=openai
 #
 # Optional env vars:
-#   MODEL_BACKEND   — "vllm" | "ollama" | "openai"   (default: vllm)
-#   MODEL_NAME      — model path / name               (default: Qwen/Qwen3-4B)
-#   N_PER_COMBO     — episodes per (game × opponent)  (default: 5 → 2880 total)
-#   OPPONENTS       — space-separated list            (default: all four)
-#   SEED            — RNG seed                        (default: 42)
-#   MAX_TOKENS      — max tokens per response         (default: 1024 for API, 4096 for local)
-#   WANDB_PROJECT   — W&B project name                (default: itall144_eval)
-#   OUT_DIR         — output directory                (default: auto)
+#   MODEL_BACKEND          — "vllm" | "ollama" | "openai"   (default: vllm)
+#   MODEL_NAME             — model path / name               (default: Qwen/Qwen3-4B-Instruct)
+#   N_PER_COMBO            — episodes per (game × opponent)  (default: 5)
+#   OPPONENTS              — space-separated list            (default: all 7)
+#   SEED                   — RNG seed                        (default: 42)
+#   MAX_TOKENS             — max tokens per response         (default: 16000 for API, 32768 for local)
+#   WANDB_PROJECT          — W&B project name                (default: itall144_eval)
+#   OUT_DIR                — output directory                (default: auto)
+#   NO_OPPONENT_DESCRIPTION— set to 1 to strip opponent descriptions (ablation)
+#   STOP_POD               — set to 1 to stop RunPod after eval
 
 set -euo pipefail
 
@@ -38,7 +40,7 @@ set -euo pipefail
 # Config
 # ---------------------------------------------------------------------------
 MODEL_BACKEND="${MODEL_BACKEND:-vllm}"
-MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-4B}"
+MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-4B-Instruct}"
 N_PER_COMBO="${N_PER_COMBO:-5}"
 OPPONENTS="${OPPONENTS:-tit_for_tat grim_trigger always_coop always_defect pavlov fictitious_play level1}"
 SEED="${SEED:-42}"
@@ -47,7 +49,7 @@ WANDB_PROJECT="${WANDB_PROJECT:-itall144_eval}"
 if [[ "${MODEL_BACKEND}" == "openai" ]]; then
     MAX_TOKENS="${MAX_TOKENS:-16000}"
 else
-    MAX_TOKENS="${MAX_TOKENS:-4096}"
+    MAX_TOKENS="${MAX_TOKENS:-32768}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -67,6 +69,8 @@ echo "  backend   : ${MODEL_BACKEND}"
 echo "  model     : ${MODEL_NAME}"
 echo "  opponents : ${OPPONENTS}"
 echo "  n/combo   : ${N_PER_COMBO}  (total episodes: ${TOTAL})"
+echo "  max_tokens: ${MAX_TOKENS}"
+echo "  no_opp_desc: ${NO_OPPONENT_DESCRIPTION:-0}"
 echo "  out_dir   : ${OUT_DIR}"
 echo "============================================================"
 
@@ -83,6 +87,11 @@ case "${MODEL_BACKEND}" in
         ;;
 esac
 
+NO_OPP_FLAG=""
+if [[ "${NO_OPPONENT_DESCRIPTION:-0}" == "1" ]]; then
+    NO_OPP_FLAG="--no_opponent_description"
+fi
+
 # vLLM requires spawn to avoid CUDA re-init error in subprocesses
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
 
@@ -95,9 +104,15 @@ python3 evals/itall144/run_eval.py \
     --opponents     ${OPPONENTS} \
     --seed          "${SEED}" \
     --max_tokens    "${MAX_TOKENS}" \
+    --temperature   0.6 \
+    --top_p         0.95 \
+    --top_k         20 \
+    --min_p         0.0 \
+    --presence_penalty 1.5 \
     --out_dir       "${OUT_DIR}" \
     --wandb_project "${WANDB_PROJECT}" \
     --wandb_name    "${SAFE_NAME}_${TIMESTAMP}" \
+    ${NO_OPP_FLAG} \
     2>&1 | tee "${OUT_DIR}/eval.log"
 
 echo ""
