@@ -57,6 +57,7 @@ python3 -u evals/itall144/run_eval.py \
     ${BACKEND_FLAG} \
     --n_per_combo   1 \
     --opponents     ${OPPONENTS} \
+    --seed          42 \
     --max_episodes  10 \
     --max_tokens    "${MAX_TOKENS}" \
     --temperature   0.6 \

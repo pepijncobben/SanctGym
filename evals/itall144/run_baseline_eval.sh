@@ -121,7 +121,8 @@ echo "Done. Artifacts in: ${OUT_DIR}"
 # --- Upload results to HuggingFace (if HF_REPO is set) ---
 if [[ -n "${HF_REPO:-}" ]]; then
     echo "Uploading ${OUT_DIR} → HuggingFace dataset ${HF_REPO} ..."
-    huggingface-cli upload "${HF_REPO}" "${OUT_DIR}" \
+    HF_PATH=$(basename "${OUT_DIR}")
+    huggingface-cli upload "${HF_REPO}" "${OUT_DIR}" "${HF_PATH}" \
         --repo-type dataset --private \
         ${HF_TOKEN:+--token "${HF_TOKEN}"}
     echo "Upload done."
