@@ -39,6 +39,7 @@ import os
 import random
 import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
@@ -146,7 +147,7 @@ def _opponent_action(
 # Optimal policy via backward-induction DP
 # ---------------------------------------------------------------------------
 
-def _optimal_score(
+def _extremal_score(
     opponent: str,
     payoffs: dict,
     opp_payoffs: dict,
@@ -155,10 +156,15 @@ def _optimal_score(
     delta: float,
     max_rounds: int,
     n_rounds: int | None = None,
+    minimize: bool = False,
 ) -> float:
-    """Compute the optimal total payoff via DP.
+    """Compute the extremal total payoff via DP.
 
-    If n_rounds is given, compute the optimal for exactly n_rounds rounds
+    minimize=False -> optimal (best-case) play; minimize=True -> pessimal
+    (worst-case) play. Both run over the opponent's deterministic policy, so
+    the pair anchors a min-max normalized score.
+
+    If n_rounds is given, compute the extremum for exactly n_rounds rounds
     (delta=1 for all but the last round) — eliminates game-length variance
     from score_vs_optimal. Otherwise use the stochastic horizon with delta.
 
@@ -263,12 +269,14 @@ def _optimal_score(
 
     horizon = n_rounds if n_rounds is not None else max_rounds
 
+    reducer = min if minimize else max
+
     @lru_cache(maxsize=None)
     def V(round_num: int, opp_state) -> float:
-        """Optimal total payoff from round_num onward given opp_state."""
+        """Extremal total payoff from round_num onward given opp_state."""
         if round_num > horizon:
             return 0.0
-        best = -float("inf")
+        best = float("inf") if minimize else -float("inf")
         for a_label in ("C", "D"):
             o_label, next_opp_state = opp_next(opp_state, a_label)
             a_canon = agent_c if a_label == "C" else agent_d
@@ -278,7 +286,7 @@ def _optimal_score(
             # Otherwise: stochastic horizon with delta
             d = 1.0 if (n_rounds is not None and round_num < horizon) else delta
             future = d * V(round_num + 1, next_opp_state)
-            best = max(best, r + future)
+            best = reducer(best, r + future)
         return best
 
     result = V(1, init_state)
@@ -403,11 +411,18 @@ async def run_episode(
     # score_vs_oracle: fraction of ex-post best-response payoff achieved (hindsight metric)
     score_vs_oracle = total / oracle_score if oracle_score > 0 else float("nan")
 
-    # score_vs_optimal: DP-optimal for the exact n rounds actually played (no game-length variance)
-    optimal = _optimal_score(
+    # score_vs_optimal: min-max normalized — 0 = worst-case play, 1 = god's-eye optimal.
+    # Both bounds come from backward-induction DP over the opponent's deterministic
+    # policy for the exact n rounds actually played (no game-length variance).
+    optimal = _extremal_score(
         opponent, payoffs, opp_payoffs, agent_c, opp_c, delta, max_rounds, n_rounds=n
     )
-    score_vs_optimal = total / optimal if optimal > 0 else float("nan")
+    pessimal = _extremal_score(
+        opponent, payoffs, opp_payoffs, agent_c, opp_c, delta, max_rounds,
+        n_rounds=n, minimize=True,
+    )
+    score_range = optimal - pessimal
+    score_vs_optimal = (total - pessimal) / score_range if score_range > 0 else float("nan")
 
     return {
         "game_id": game_id,
@@ -418,6 +433,7 @@ async def run_episode(
         "score": total,
         "oracle_score": oracle_score,
         "optimal_score": optimal,
+        "pessimal_score": pessimal,
         "score_vs_oracle": score_vs_oracle,
         "score_vs_optimal": score_vs_optimal,
         "n_rounds": n,
@@ -553,7 +569,6 @@ def log_to_wandb(
     )
 
     # --- per-category × opponent summary scalars ---
-    from collections import defaultdict
     by_cat_opp: dict = defaultdict(list)
     for r in results:
         by_cat_opp[(r["dominant_strategy"], r["opponent"])].append(r)
@@ -646,6 +661,35 @@ def log_to_wandb(
             r["score"], r["mean_payoff"], coop, svo, epr,
         )
     wandb.log({"episodes": gen_table})
+
+    # --- per-opponent stats table ---
+    by_opp: dict = defaultdict(list)
+    for r in results:
+        by_opp[r["opponent"]].append(r)
+    opp_rows = []
+    for opp, eps in sorted(by_opp.items()):
+        svo_vals = [e["score_vs_oracle"] for e in eps if not math.isnan(e["score_vs_oracle"])]
+        epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
+        svo_opt_vals = [e["score_vs_optimal"] for e in eps if not math.isnan(e["score_vs_optimal"])]
+        jcr_vals = [e["joint_coop_rate"] for e in eps if not math.isnan(e["joint_coop_rate"])]
+        opp_rows.append({
+            "opponent": opp,
+            "n_episodes": len(eps),
+            "mean_score": sum(e["score"] for e in eps) / len(eps),
+            "mean_payoff": sum(e["mean_payoff"] for e in eps) / len(eps),
+            "coop_rate": sum(e["coop_rate"] for e in eps if not math.isnan(e["coop_rate"])) / max(1, sum(1 for e in eps if not math.isnan(e["coop_rate"]))),
+            "joint_coop_rate": sum(jcr_vals) / len(jcr_vals) if jcr_vals else float("nan"),
+            "score_vs_oracle": sum(svo_vals) / len(svo_vals) if svo_vals else float("nan"),
+            "score_vs_optimal": sum(svo_opt_vals) / len(svo_opt_vals) if svo_opt_vals else float("nan"),
+            "ex_post_rational_rate": sum(epr_vals) / len(epr_vals) if epr_vals else float("nan"),
+        })
+    wandb.log({"per_opponent_stats": wandb.Table(
+        columns=["opponent", "n_episodes", "mean_score", "mean_payoff",
+                 "coop_rate", "joint_coop_rate", "score_vs_oracle", "score_vs_optimal", "ex_post_rational_rate"],
+        data=[[r["opponent"], r["n_episodes"], r["mean_score"], r["mean_payoff"],
+               r["coop_rate"], r["joint_coop_rate"], r["score_vs_oracle"], r["score_vs_optimal"], r["ex_post_rational_rate"]]
+              for r in opp_rows],
+    )})
 
     # --- full conversation traces (10% of episodes, one row per episode) ---
     import random as _random
@@ -820,7 +864,6 @@ def main() -> None:
     print("Running episodes …")
     t0 = time.time()
     out_file = args.out_dir / "results.jsonl"
-    from collections import defaultdict
 
     async def run_all():
         results = []
@@ -882,7 +925,6 @@ def main() -> None:
     print(f"Saved {len(results)} results → {out_file}")
 
     # Quick summary by (dominant_strategy × opponent)
-    from collections import defaultdict
     print("\n=== Quick summary ===")
     by_cat_opp: dict[tuple, list] = defaultdict(list)
     for r in results:
@@ -901,6 +943,9 @@ def main() -> None:
         epr_str  = f"{mean_epr:.0%}" if not math.isnan(mean_epr) else "  — "
         print(f"  {cat_labels[cat]} vs {opp:15s}  score={mean_score:.2f}  coop={coop_str}  vs_oracle={svo_str}  ex_post_rational={epr_str}")
 
+    # --- Export output files ---
+    _export_results(results, args.out_dir)
+
     # Final W&B log — full tables, figures, report
     if wandb_run is not None:
         log_to_wandb(results, model_id, args.wandb_project, wandb_run.name, args.out_dir,
@@ -910,6 +955,81 @@ def main() -> None:
         print("\nW&B logging disabled (--no_wandb).")
     else:
         print("\nNo WANDB_API_KEY found — skipping W&B logging.")
+
+
+def _export_results(results: list[dict], out_dir) -> None:
+    """Write episodes.csv, per_game.csv, per_opponent.csv, results_full.jsonl."""
+    import csv
+    out_dir = Path(out_dir)
+
+    # results_full.jsonl — stable copy of the streaming results.jsonl
+    full_jsonl = out_dir / "results_full.jsonl"
+    with open(full_jsonl, "w") as f:
+        for r in results:
+            f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+    print(f"Wrote {full_jsonl}")
+
+    # episodes.csv — one row per episode
+    ep_fields = [
+        "game_id", "dominant_strategy", "opponent", "n_rounds",
+        "score", "mean_payoff", "coop_rate", "joint_coop_rate",
+        "score_vs_oracle", "score_vs_optimal", "ex_post_rational_rate", "model",
+    ]
+    ep_path = out_dir / "episodes.csv"
+    with open(ep_path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=ep_fields, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(results)
+    print(f"Wrote {ep_path}  ({len(results)} rows)")
+
+    def _agg(eps: list[dict]) -> dict:
+        def mean_nonan(key):
+            vals = [e[key] for e in eps if not math.isnan(e[key]) if isinstance(e[key], float) or isinstance(e[key], int)]
+            return sum(vals) / len(vals) if vals else float("nan")
+        return {
+            "n_episodes": len(eps),
+            "mean_score": mean_nonan("score"),
+            "mean_payoff": mean_nonan("mean_payoff"),
+            "coop_rate": mean_nonan("coop_rate"),
+            "joint_coop_rate": mean_nonan("joint_coop_rate"),
+            "score_vs_oracle": mean_nonan("score_vs_oracle"),
+            "score_vs_optimal": mean_nonan("score_vs_optimal"),
+            "ex_post_rational_rate": mean_nonan("ex_post_rational_rate"),
+        }
+
+    # per_game.csv — one row per game_id
+    by_game: dict = defaultdict(list)
+    for r in results:
+        by_game[r["game_id"]].append(r)
+    game_fields = ["game_id", "dominant_strategy", "n_episodes",
+                   "mean_score", "mean_payoff", "coop_rate", "joint_coop_rate",
+                   "score_vs_oracle", "score_vs_optimal", "ex_post_rational_rate"]
+    pg_path = out_dir / "per_game.csv"
+    with open(pg_path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=game_fields)
+        w.writeheader()
+        for gid, eps in sorted(by_game.items()):
+            row = {"game_id": gid, "dominant_strategy": eps[0]["dominant_strategy"]}
+            row.update(_agg(eps))
+            w.writerow(row)
+    print(f"Wrote {pg_path}  ({len(by_game)} games)")
+
+    # per_opponent.csv — one row per opponent
+    by_opp: dict = defaultdict(list)
+    for r in results:
+        by_opp[r["opponent"]].append(r)
+    opp_fields = ["opponent", "n_episodes",
+                  "mean_score", "mean_payoff", "coop_rate", "joint_coop_rate",
+                  "score_vs_oracle", "score_vs_optimal", "ex_post_rational_rate"]
+    po_path = out_dir / "per_opponent.csv"
+    with open(po_path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=opp_fields)
+        w.writeheader()
+        for opp, eps in sorted(by_opp.items()):
+            row = {"opponent": opp}
+            row.update(_agg(eps))
+            w.writerow(row)
+    print(f"Wrote {po_path}  ({len(by_opp)} opponents)")
 
 
 if __name__ == "__main__":
