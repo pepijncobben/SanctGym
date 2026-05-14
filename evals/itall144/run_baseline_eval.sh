@@ -118,6 +118,17 @@ python3 evals/itall144/run_eval.py \
 echo ""
 echo "Done. Artifacts in: ${OUT_DIR}"
 
+# --- Upload results to HuggingFace (if HF_REPO is set) ---
+if [[ -n "${HF_REPO:-}" ]]; then
+    echo "Uploading ${OUT_DIR} → HuggingFace dataset ${HF_REPO} ..."
+    huggingface-cli upload "${HF_REPO}" "${OUT_DIR}" \
+        --repo-type dataset --private \
+        ${HF_TOKEN:+--token "${HF_TOKEN}"}
+    echo "Upload done."
+else
+    echo "(Set HF_REPO=<user>/<repo> to upload results to HuggingFace automatically.)"
+fi
+
 if [[ "${STOP_POD:-0}" == "1" ]]; then
     echo "Stopping pod ${RUNPOD_POD_ID} …"
     runpodctl stop pod "${RUNPOD_POD_ID}"

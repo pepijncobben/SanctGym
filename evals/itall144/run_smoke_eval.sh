@@ -6,6 +6,8 @@
 #   bash evals/itall144/run_smoke_eval.sh
 #   MODEL_BACKEND=openai MODEL_NAME=gpt-5 bash evals/itall144/run_smoke_eval.sh
 #   NO_OPPONENT_DESCRIPTION=1 bash evals/itall144/run_smoke_eval.sh
+#   HF_REPO=ColombanD/sanctgym-itall144-results HF_TOKEN=hf_xxx bash evals/itall144/run_smoke_eval.sh
+#   STOP_POD=1 HF_REPO=... HF_TOKEN=hf_xxx bash evals/itall144/run_smoke_eval.sh
 
 set -euo pipefail
 
@@ -70,3 +72,20 @@ python3 -u evals/itall144/run_eval.py \
 
 echo ""
 echo "Smoke test done. Artifacts in: ${OUT_DIR}"
+
+# --- Upload results to HuggingFace (if HF_REPO is set) ---
+if [[ -n "${HF_REPO:-}" ]]; then
+    echo "Uploading ${OUT_DIR} → HuggingFace dataset ${HF_REPO} ..."
+    huggingface-cli upload "${HF_REPO}" "${OUT_DIR}" \
+        --repo-type dataset --private \
+        ${HF_TOKEN:+--token "${HF_TOKEN}"}
+    echo "Upload done."
+else
+    echo "(Set HF_REPO=<user>/<repo> to upload results to HuggingFace automatically.)"
+fi
+
+# --- Stop pod (if STOP_POD=1) ---
+if [[ "${STOP_POD:-0}" == "1" ]]; then
+    echo "Stopping pod ${RUNPOD_POD_ID} ..."
+    runpodctl stop pod "${RUNPOD_POD_ID}"
+fi
