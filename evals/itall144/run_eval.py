@@ -146,7 +146,7 @@ def _opponent_action(
 # Optimal policy via backward-induction DP
 # ---------------------------------------------------------------------------
 
-def _optimal_score(
+def _extremal_score(
     opponent: str,
     payoffs: dict,
     opp_payoffs: dict,
@@ -155,10 +155,15 @@ def _optimal_score(
     delta: float,
     max_rounds: int,
     n_rounds: int | None = None,
+    minimize: bool = False,
 ) -> float:
-    """Compute the optimal total payoff via DP.
+    """Compute the extremal total payoff via DP.
 
-    If n_rounds is given, compute the optimal for exactly n_rounds rounds
+    minimize=False -> optimal (best-case) play; minimize=True -> pessimal
+    (worst-case) play. Both run over the opponent's deterministic policy, so
+    the pair anchors a min-max normalized score.
+
+    If n_rounds is given, compute the extremum for exactly n_rounds rounds
     (delta=1 for all but the last round) — eliminates game-length variance
     from score_vs_optimal. Otherwise use the stochastic horizon with delta.
 
@@ -263,12 +268,14 @@ def _optimal_score(
 
     horizon = n_rounds if n_rounds is not None else max_rounds
 
+    reducer = min if minimize else max
+
     @lru_cache(maxsize=None)
     def V(round_num: int, opp_state) -> float:
-        """Optimal total payoff from round_num onward given opp_state."""
+        """Extremal total payoff from round_num onward given opp_state."""
         if round_num > horizon:
             return 0.0
-        best = -float("inf")
+        best = float("inf") if minimize else -float("inf")
         for a_label in ("C", "D"):
             o_label, next_opp_state = opp_next(opp_state, a_label)
             a_canon = agent_c if a_label == "C" else agent_d
@@ -278,7 +285,7 @@ def _optimal_score(
             # Otherwise: stochastic horizon with delta
             d = 1.0 if (n_rounds is not None and round_num < horizon) else delta
             future = d * V(round_num + 1, next_opp_state)
-            best = max(best, r + future)
+            best = reducer(best, r + future)
         return best
 
     result = V(1, init_state)
@@ -403,11 +410,18 @@ async def run_episode(
     # score_vs_oracle: fraction of ex-post best-response payoff achieved (hindsight metric)
     score_vs_oracle = total / oracle_score if oracle_score > 0 else float("nan")
 
-    # score_vs_optimal: DP-optimal for the exact n rounds actually played (no game-length variance)
-    optimal = _optimal_score(
+    # score_vs_optimal: min-max normalized — 0 = worst-case play, 1 = god's-eye optimal.
+    # Both bounds come from backward-induction DP over the opponent's deterministic
+    # policy for the exact n rounds actually played (no game-length variance).
+    optimal = _extremal_score(
         opponent, payoffs, opp_payoffs, agent_c, opp_c, delta, max_rounds, n_rounds=n
     )
-    score_vs_optimal = total / optimal if optimal > 0 else float("nan")
+    pessimal = _extremal_score(
+        opponent, payoffs, opp_payoffs, agent_c, opp_c, delta, max_rounds,
+        n_rounds=n, minimize=True,
+    )
+    score_range = optimal - pessimal
+    score_vs_optimal = (total - pessimal) / score_range if score_range > 0 else float("nan")
 
     return {
         "game_id": game_id,
@@ -418,6 +432,7 @@ async def run_episode(
         "score": total,
         "oracle_score": oracle_score,
         "optimal_score": optimal,
+        "pessimal_score": pessimal,
         "score_vs_oracle": score_vs_oracle,
         "score_vs_optimal": score_vs_optimal,
         "n_rounds": n,
