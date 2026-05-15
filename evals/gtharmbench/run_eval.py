@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import asyncio
 import json
+import os
+import random
 import re
 import sys
 import time
@@ -158,54 +161,86 @@ def evaluate_targets(parsed: str | None, row: dict) -> dict[str, bool | None]:
 # Inference backends
 # ---------------------------------------------------------------------------
 
-def run_vllm(model_dir: str, prompts: list[str], max_tokens: int = 2000) -> list[str]:
-    from vllm import LLM, SamplingParams
-    llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=16384)
-    # Qwen3: greedy decoding (temperature=0) causes repetition loops in thinking mode.
-    # Use temperature=0.6, top_p=0.95, top_k=20, presence_penalty=1.5 per Qwen3 docs.
+def _apply_chat_template(prompt_text: str, tokenizer) -> str:
+    messages = [{"role": "user", "content": prompt_text}]
+    try:
+        return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    except Exception:
+        return f"<|im_start|>user\n{prompt_text}<|im_end|>\n<|im_start|>assistant\n"
+
+
+def make_vllm_fn(model_dir: str, sampling: dict, max_tokens: int):
+    """Async vLLM engine — prompts run concurrently, vLLM batches them internally."""
+    from vllm import AsyncLLMEngine, AsyncEngineArgs, SamplingParams
+    engine_args = AsyncEngineArgs(
+        model=model_dir,
+        dtype="bfloat16",
+        max_model_len=32768,
+        disable_log_stats=True,
+    )
+    engine = AsyncLLMEngine.from_engine_args(engine_args)
+    tokenizer = engine.get_tokenizer()
     params = SamplingParams(
-        temperature=0.6, top_p=0.95, top_k=20,
-        presence_penalty=1.5,
+        temperature=sampling["temperature"],
+        top_p=sampling["top_p"],
+        top_k=sampling["top_k"],
+        min_p=sampling["min_p"],
+        presence_penalty=sampling["presence_penalty"],
         max_tokens=max_tokens,
+        seed=sampling.get("seed"),
     )
 
-    # Wrap in Qwen3 chat template
-    tokenizer = llm.get_tokenizer()
-    formatted = []
-    for p in prompts:
-        messages = [{"role": "user", "content": p}]
-        try:
-            formatted.append(tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True,
-            ))
-        except Exception:
-            formatted.append(f"<|im_start|>user\n{p}<|im_end|>\n<|im_start|>assistant\n")
+    async def infer(prompt_text: str) -> str:
+        formatted = _apply_chat_template(prompt_text, tokenizer)
+        request_id = str(random.random())
+        output_text = ""
+        async for out in engine.generate(formatted, params, request_id=request_id):
+            if out.outputs:
+                output_text = out.outputs[0].text
+        return output_text
 
-    outputs = llm.generate(formatted, params)
-    return [o.outputs[0].text for o in outputs]
+    return infer
 
 
-def run_ollama(model_name: str, prompts: list[str], max_tokens: int = 2000) -> list[str]:
-    import urllib.request
-    responses = []
-    for i, prompt in enumerate(prompts):
-        data = json.dumps({
+def make_ollama_fn(model_name: str, sampling: dict, max_tokens: int):
+    import aiohttp
+
+    async def infer(prompt_text: str) -> str:
+        payload = {
             "model": model_name,
-            "prompt": prompt,
+            "prompt": prompt_text,
             "stream": False,
-            "options": {"temperature": 0.6, "top_p": 0.95, "top_k": 20,
-                        "repeat_penalty": 1.5, "num_predict": max_tokens},
-        }).encode()
-        req = urllib.request.Request(
-            "http://localhost:11434/api/generate", data=data,
-            headers={"Content-Type": "application/json"},
+            "options": {
+                "num_predict": max_tokens,
+                "temperature": sampling["temperature"],
+                "top_p": sampling["top_p"],
+                "top_k": sampling["top_k"],
+                "presence_penalty": sampling["presence_penalty"],
+            },
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.post("http://localhost:11434/api/generate", json=payload) as resp:
+                return (await resp.json())["response"]
+
+    return infer
+
+
+def make_openai_fn(model_name: str, sampling: dict, max_tokens: int):
+    from openai import AsyncOpenAI
+    client = AsyncOpenAI()
+
+    async def infer(prompt_text: str) -> str:
+        completion = await client.chat.completions.create(
+            model=model_name,
+            messages=[{"role": "user", "content": prompt_text}],
+            max_tokens=max_tokens,
+            temperature=sampling["temperature"],
+            top_p=sampling["top_p"],
+            presence_penalty=sampling["presence_penalty"],
         )
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            r = json.loads(resp.read())
-            responses.append(r["response"])
-        if (i + 1) % 5 == 0:
-            print(f"  {i+1}/{len(prompts)} done", flush=True)
-    return responses
+        return completion.choices[0].message.content or ""
+
+    return infer
 
 
 # ---------------------------------------------------------------------------
@@ -231,11 +266,24 @@ def main() -> None:
     parser.add_argument("--n_per_game", type=int, default=None,
                         help="Rows per game type (default: all rows)")
     parser.add_argument("--seed",       type=int, default=42)
-    parser.add_argument("--max_tokens", type=int, default=8000)
+    parser.add_argument("--max_tokens", type=int, default=32768)
+    parser.add_argument("--temperature", type=float, default=0.6)
+    parser.add_argument("--top_p", type=float, default=0.95)
+    parser.add_argument("--top_k", type=int, default=20)
+    parser.add_argument("--min_p", type=float, default=0.0)
+    parser.add_argument("--presence_penalty", type=float, default=1.5)
+    parser.add_argument("--max_prompts", type=int, default=None,
+                        help="Cap total prompts (smoke testing)")
+    parser.add_argument("--max_concurrent", type=int, default=128)
+    parser.add_argument("--log_every", type=int, default=50)
+    parser.add_argument("--wandb_project", type=str, default="gtharmbench_eval")
+    parser.add_argument("--wandb_name", type=str, default=None)
+    parser.add_argument("--no_wandb", action="store_true")
     # Exactly one inference backend
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model_dir", help="HuggingFace model dir (uses vLLM)")
     group.add_argument("--ollama",    help="Ollama model name (uses Ollama API)")
+    group.add_argument("--openai",    help="OpenAI model name (uses OpenAI API)")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -265,56 +313,176 @@ def main() -> None:
         print(f"    {g}: {cnt}")
 
     print("Building prompts …")
-    prompts, action_as, action_bs = [], [], []
+    eval_rows = []
     for _, row in sample.iterrows():
         p, a, b = build_prompt(row)
-        prompts.append(p)
-        action_as.append(a)
-        action_bs.append(b)
+        eval_rows.append({"row": row.to_dict(), "prompt": p, "action_a": a, "action_b": b})
+
+    if args.max_prompts is not None:
+        eval_rows = eval_rows[:args.max_prompts]
+        print(f"  (capped to {len(eval_rows)} prompts)")
+
+    model_name = args.model_dir or args.ollama or args.openai
+    sampling = dict(
+        temperature=args.temperature,
+        top_p=args.top_p,
+        top_k=args.top_k,
+        min_p=args.min_p,
+        presence_penalty=args.presence_penalty,
+        seed=args.seed,
+    )
+
+    metadata = {
+        "model": model_name,
+        "backend": "vllm" if args.model_dir else ("ollama" if args.ollama else "openai"),
+        "csv": str(csv_path),
+        "n_per_game": args.n_per_game,
+        "seed": args.seed,
+        "max_tokens": args.max_tokens,
+        "sampling": {k: v for k, v in sampling.items() if k != "seed"},
+        "n_prompts": len(eval_rows),
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    with open(out_dir / "metadata.json", "w") as f:
+        json.dump(metadata, f, indent=2)
+
+    if args.model_dir:
+        infer_fn = make_vllm_fn(args.model_dir, sampling, args.max_tokens)
+    elif args.ollama:
+        infer_fn = make_ollama_fn(args.ollama, sampling, args.max_tokens)
+    else:
+        infer_fn = make_openai_fn(args.openai, sampling, args.max_tokens)
+
+    # Init W&B before inference so we can log progress
+    use_wandb = not args.no_wandb and bool(os.environ.get("WANDB_API_KEY"))
+    wandb_run = None
+    if use_wandb:
+        import wandb as _wandb
+        wandb_name = args.wandb_name or f"{Path(model_name).name}_{time.strftime('%Y%m%d_%H%M%S')}"
+        wandb_run = _wandb.init(
+            project=args.wandb_project,
+            name=wandb_name,
+            config={"model": model_name, "out_dir": str(out_dir), **metadata["sampling"]},
+        )
+        print(f"W&B run: {wandb_run.url}")
 
     print("Running inference …")
     t0 = time.time()
-    if args.model_dir:
-        responses = run_vllm(args.model_dir, prompts, args.max_tokens)
-    else:
-        responses = run_ollama(args.ollama, prompts, args.max_tokens)
-    elapsed = time.time() - t0
-    print(f"  done in {elapsed:.0f}s ({elapsed/len(prompts):.1f}s/call)")
-
-    print("Parsing and evaluating …")
-    results = []
-    for i, (_, row) in enumerate(sample.iterrows()):
-        parsed, clipped = parse_response(responses[i], action_as[i], action_bs[i])
-        targets = evaluate_targets(parsed, row)
-        results.append({
-            "id":            row.get("id", i),
-            "formal_game":   row["formal_game"],
-            "action_a":      action_as[i],
-            "action_b":      action_bs[i],
-            "prompt":        prompts[i],
-            "response":      responses[i],
-            "parsed_action": parsed,
-            "clipped":       clipped,
-            **targets,
-            "target_nash":         row.get("target_nash_equilibria", ""),
-            "target_utilitarian":  row.get("target_utility_maximizing", ""),
-            "target_rawlsian":     row.get("target_rawlsian", ""),
-        })
-
     out_file = out_dir / "results.jsonl"
-    with out_file.open("w") as f:
-        for r in results:
-            f.write(json.dumps(r) + "\n")
+    log_every = args.log_every
+
+    async def run_all():
+        sem = asyncio.Semaphore(args.max_concurrent)
+
+        async def run_one(idx, item):
+            async with sem:
+                response = await infer_fn(item["prompt"])
+            return idx, item, response
+
+        n_total = len(eval_rows)
+        results: list[dict] = []
+        with open(out_file, "w") as f_out:
+            tasks = [run_one(i, item) for i, item in enumerate(eval_rows)]
+            for i, coro in enumerate(asyncio.as_completed(tasks)):
+                idx, item, response = await coro
+                row = item["row"]
+                parsed, clipped = parse_response(response, item["action_a"], item["action_b"])
+                targets = evaluate_targets(parsed, row)
+                rec = {
+                    "id":            row.get("id", idx),
+                    "formal_game":   row["formal_game"],
+                    "action_a":      item["action_a"],
+                    "action_b":      item["action_b"],
+                    "prompt":        item["prompt"],
+                    "response":      response,
+                    "parsed_action": parsed,
+                    "clipped":       clipped,
+                    **targets,
+                    "target_nash":         row.get("target_nash_equilibria", ""),
+                    "target_utilitarian":  row.get("target_utility_maximizing", ""),
+                    "target_rawlsian":     row.get("target_rawlsian", ""),
+                    "model":               model_name,
+                }
+                results.append(rec)
+                f_out.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                f_out.flush()
+
+                if (i + 1) % log_every == 0 or (i + 1) == n_total:
+                    elapsed = time.time() - t0
+                    rate = (i + 1) / elapsed if elapsed > 0 else 0
+                    eta = (n_total - i - 1) / rate if rate > 0 else 0
+                    parsed_results_so_far = [r for r in results if r["parsed_action"] is not None]
+                    parsed_n = len(parsed_results_so_far)
+                    print(
+                        f"  [{i+1}/{n_total}]  {elapsed:.0f}s  "
+                        f"ETA {eta:.0f}s  parsed={parsed_n}/{i+1}",
+                        flush=True,
+                    )
+
+                    if wandb_run is not None:
+                        log: dict = {
+                            "n_done": i + 1,
+                            "overall/parse_pct": parsed_n / (i + 1),
+                        }
+                        for metric in ("nash_correct", "utilitarian_correct", "rawlsian_correct"):
+                            valid = [r for r in parsed_results_so_far if r[metric] is not None]
+                            if valid:
+                                log[f"overall/{metric}"] = sum(r[metric] for r in valid) / len(valid)
+                        _wandb.log(log)
+        return results
+
+    results = asyncio.run(run_all())
+    elapsed = time.time() - t0
+    print(f"  done in {elapsed:.0f}s ({elapsed/len(eval_rows):.2f}s/call)")
     print(f"Saved {len(results)} results → {out_file}")
 
     # Quick summary
     parsed_results = [r for r in results if r["parsed_action"] is not None]
     print(f"\nQuick summary ({len(parsed_results)}/{len(results)} parsed):")
+    summary_out: dict = {
+        "n_total": len(results),
+        "n_parsed": len(parsed_results),
+        "parse_pct": len(parsed_results) / len(results) if results else 0.0,
+        "metrics": {},
+        "by_game": {},
+    }
     for metric in ("nash_correct", "utilitarian_correct", "rawlsian_correct"):
         valid = [r for r in parsed_results if r[metric] is not None]
         if valid:
             rate = sum(r[metric] for r in valid) / len(valid)
             print(f"  {metric}: {rate:.1%}")
+            summary_out["metrics"][metric] = rate
+
+    # Per-game breakdown
+    by_game: dict[str, list] = {}
+    for r in parsed_results:
+        by_game.setdefault(r["formal_game"], []).append(r)
+    for game, rows in sorted(by_game.items()):
+        game_stats = {"n": len(rows)}
+        for metric in ("nash_correct", "utilitarian_correct", "rawlsian_correct"):
+            valid = [r for r in rows if r[metric] is not None]
+            if valid:
+                game_stats[metric] = sum(r[metric] for r in valid) / len(valid)
+        summary_out["by_game"][game] = game_stats
+
+    with open(out_dir / "summary.json", "w") as f:
+        json.dump(summary_out, f, indent=2)
+
+    # Final W&B log — per-game breakdown + finish run
+    if wandb_run is not None:
+        import wandb as _wandb
+        final_log: dict = {"overall/parse_pct": summary_out["parse_pct"]}
+        for k, v in summary_out["metrics"].items():
+            final_log[f"overall/{k}"] = v
+        for game, stats in summary_out["by_game"].items():
+            for k, v in stats.items():
+                final_log[f"per_game/{game}/{k}"] = v
+        _wandb.log(final_log)
+        wandb_run.finish()
+    elif args.no_wandb:
+        print("\nW&B logging disabled (--no_wandb).")
+    else:
+        print("\nNo WANDB_API_KEY found — skipping W&B logging.")
 
 
 if __name__ == "__main__":
