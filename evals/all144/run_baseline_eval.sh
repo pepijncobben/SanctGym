@@ -64,7 +64,14 @@ fi
 # ---------------------------------------------------------------------------
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
 SAFE_NAME=$(echo "${MODEL_NAME}" | tr '/:' '__')
-OUT_DIR="${OUT_DIR:-outputs/evals/all144/${SAFE_NAME}_${TIMESTAMP}}"
+
+if [[ "${NO_OPPONENT_DESCRIPTION:-0}" == "1" ]]; then
+    OPP_SUBDIR="no_opp_desc"
+else
+    OPP_SUBDIR="with_opp_desc"
+fi
+
+OUT_DIR="${OUT_DIR:-outputs/evals/all144/${OPP_SUBDIR}/${SAFE_NAME}_${TIMESTAMP}}"
 mkdir -p "${OUT_DIR}"
 
 echo "============================================================"
@@ -126,8 +133,9 @@ echo "Done. Artifacts in: ${OUT_DIR}"
 
 # --- Upload results to HuggingFace (if HF_REPO is set) ---
 if [[ -n "${HF_REPO:-}" ]]; then
-    echo "Uploading ${OUT_DIR} → HuggingFace dataset ${HF_REPO} ..."
-    huggingface-cli upload "${HF_REPO}" "${OUT_DIR}" \
+    HF_PATH_IN_REPO="${OPP_SUBDIR}/${SAFE_NAME}_${TIMESTAMP}"
+    echo "Uploading ${OUT_DIR} → HuggingFace dataset ${HF_REPO}/${HF_PATH_IN_REPO} ..."
+    huggingface-cli upload "${HF_REPO}" "${OUT_DIR}" "${HF_PATH_IN_REPO}" \
         --repo-type dataset --private \
         ${HF_TOKEN:+--token "${HF_TOKEN}"}
     echo "Upload done."
