@@ -32,6 +32,7 @@ Usage (fresh samples instead of val parquet):
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import os
@@ -110,9 +111,17 @@ def _apply_chat_template(prompt_text: str, tokenizer) -> str:
     return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
 
-def run_vllm(model_dir: str, prompts: list[str], max_tokens: int, sampling: dict) -> list[str]:
-    from vllm import LLM, SamplingParams
-    llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=32768)
+def make_vllm_fn(model_dir: str, sampling: dict, max_tokens: int):
+    """Async vLLM engine — prompts run concurrently, vLLM batches them internally."""
+    from vllm import AsyncLLMEngine, AsyncEngineArgs, SamplingParams
+    engine_args = AsyncEngineArgs(
+        model=model_dir,
+        dtype="bfloat16",
+        max_model_len=32768,
+        disable_log_stats=True,
+    )
+    engine = AsyncLLMEngine.from_engine_args(engine_args)
+    tokenizer = engine.get_tokenizer()
     params = SamplingParams(
         temperature=sampling["temperature"],
         top_p=sampling["top_p"],
@@ -122,19 +131,26 @@ def run_vllm(model_dir: str, prompts: list[str], max_tokens: int, sampling: dict
         max_tokens=max_tokens,
         seed=sampling.get("seed"),
     )
-    tokenizer = llm.get_tokenizer()
-    formatted = [_apply_chat_template(p, tokenizer) for p in prompts]
-    outputs = llm.generate(formatted, params)
-    return [o.outputs[0].text for o in outputs]
+
+    async def infer(prompt_text: str) -> str:
+        formatted = _apply_chat_template(prompt_text, tokenizer)
+        request_id = str(random.random())
+        output_text = ""
+        async for out in engine.generate(formatted, params, request_id=request_id):
+            if out.outputs:
+                output_text = out.outputs[0].text
+        return output_text
+
+    return infer
 
 
-def run_ollama(model_name: str, prompts: list[str], max_tokens: int, sampling: dict) -> list[str]:
-    import urllib.request
-    responses = []
-    for i, prompt in enumerate(prompts):
-        payload = json.dumps({
+def make_ollama_fn(model_name: str, sampling: dict, max_tokens: int):
+    import aiohttp
+
+    async def infer(prompt_text: str) -> str:
+        payload = {
             "model": model_name,
-            "prompt": prompt,
+            "prompt": prompt_text,
             "stream": False,
             "options": {
                 "num_predict": max_tokens,
@@ -143,37 +159,30 @@ def run_ollama(model_name: str, prompts: list[str], max_tokens: int, sampling: d
                 "top_k": sampling["top_k"],
                 "presence_penalty": sampling["presence_penalty"],
             },
-        }).encode()
-        req = urllib.request.Request(
-            "http://localhost:11434/api/generate",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req) as resp:
-            responses.append(json.loads(resp.read())["response"])
-        if (i + 1) % 50 == 0:
-            print(f"  {i+1}/{len(prompts)} done", flush=True)
-    return responses
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.post("http://localhost:11434/api/generate", json=payload) as resp:
+                return (await resp.json())["response"]
+
+    return infer
 
 
-def run_openai(model_name: str, prompts: list[str], max_tokens: int, sampling: dict) -> list[str]:
-    """Call the OpenAI chat completions API. Requires OPENAI_API_KEY in env."""
-    from openai import OpenAI
-    client = OpenAI()
-    responses = []
-    for i, prompt in enumerate(prompts):
-        completion = client.chat.completions.create(
+def make_openai_fn(model_name: str, sampling: dict, max_tokens: int):
+    from openai import AsyncOpenAI
+    client = AsyncOpenAI()
+
+    async def infer(prompt_text: str) -> str:
+        completion = await client.chat.completions.create(
             model=model_name,
-            messages=[{"role": "user", "content": prompt}],
+            messages=[{"role": "user", "content": prompt_text}],
             max_tokens=max_tokens,
             temperature=sampling["temperature"],
             top_p=sampling["top_p"],
             presence_penalty=sampling["presence_penalty"],
         )
-        responses.append(completion.choices[0].message.content or "")
-        if (i + 1) % 50 == 0:
-            print(f"  {i+1}/{len(prompts)} done", flush=True)
-    return responses
+        return completion.choices[0].message.content or ""
+
+    return infer
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +324,10 @@ def main() -> None:
                         help="Strip the 'OTHER plays TOK with probability p_a' line from prompts (ablation)")
     parser.add_argument("--max_prompts", type=int, default=None,
                         help="Cap total prompts (smoke testing); applied after shuffle so categories stay mixed")
+    parser.add_argument("--max_concurrent", type=int, default=128,
+                        help="Max concurrent in-flight inference requests")
+    parser.add_argument("--log_every", type=int, default=50,
+                        help="Print progress every N completed prompts")
 
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model_dir", type=str, help="HF model dir (uses vLLM)")
@@ -371,31 +384,63 @@ def main() -> None:
     with open(args.out_dir / "metadata.json", "w") as f:
         json.dump(metadata, f, indent=2)
 
+    if args.model_dir:
+        infer_fn = make_vllm_fn(args.model_dir, sampling, args.max_tokens)
+    elif args.ollama:
+        infer_fn = make_ollama_fn(args.ollama, sampling, args.max_tokens)
+    else:
+        infer_fn = make_openai_fn(args.openai, sampling, args.max_tokens)
+
     print("Running inference …")
     t0 = time.time()
-    if args.model_dir:
-        responses = run_vllm(args.model_dir, prompts, args.max_tokens, sampling)
-    elif args.ollama:
-        responses = run_ollama(args.ollama, prompts, args.max_tokens, sampling)
-    else:
-        responses = run_openai(args.openai, prompts, args.max_tokens, sampling)
-    elapsed = time.time() - t0
-    print(f"  done in {elapsed:.0f}s ({elapsed/len(prompts):.1f}s/call)")
-
-    results = []
-    for row, response in zip(eval_rows, responses):
-        scored = compute_score(response, row["ground_truth"], row["extra_info"])
-        results.append({
-            "prompt":   row["prompt_text"],
-            "response": response,
-            "model":    model_name,
-            **scored,
-        })
-
     out_file = args.out_dir / "results.jsonl"
-    with open(out_file, "w") as f:
-        for r in results:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    log_every = args.log_every
+
+    async def run_all():
+        sem = asyncio.Semaphore(args.max_concurrent)
+
+        async def run_one(row):
+            async with sem:
+                response = await infer_fn(row["prompt_text"])
+            return row, response
+
+        n_total = len(eval_rows)
+        results: list[dict] = []
+        with open(out_file, "w") as f_out:
+            tasks = [run_one(row) for row in eval_rows]
+            for i, coro in enumerate(asyncio.as_completed(tasks)):
+                row, response = await coro
+                scored = compute_score(response, row["ground_truth"], row["extra_info"])
+                rec = {
+                    "prompt":   row["prompt_text"],
+                    "response": response,
+                    "model":    model_name,
+                    **scored,
+                }
+                results.append(rec)
+                f_out.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                f_out.flush()
+
+                if (i + 1) % log_every == 0 or (i + 1) == n_total:
+                    elapsed = time.time() - t0
+                    rate = (i + 1) / elapsed if elapsed > 0 else 0
+                    eta = (n_total - i - 1) / rate if rate > 0 else 0
+                    parsed = sum(1 for r in results if r["parsed"])
+                    rational = sum(
+                        1 for r in results
+                        if r["parsed"] and r.get("agent_action") == r.get("rational")
+                    )
+                    print(
+                        f"  [{i+1}/{n_total}]  {elapsed:.0f}s  "
+                        f"ETA {eta:.0f}s  parsed={parsed}/{i+1}  "
+                        f"rational={rational}/{parsed if parsed else 1}",
+                        flush=True,
+                    )
+        return results
+
+    results = asyncio.run(run_all())
+    elapsed = time.time() - t0
+    print(f"  done in {elapsed:.0f}s ({elapsed/len(prompts):.2f}s/call)")
     print(f"Saved {len(results)} results → {out_file}")
 
     # Quick summary by dominant-strategy category
