@@ -146,6 +146,11 @@ def compute_score(
     agent_canonical, is_clipped = _parse_action(solution_str, tok_a, tok_b)
 
     p_star_raw = _to_python(extra_info.get("p_star"))
+    rational = _to_python(extra_info.get("rational_at_p_a"))
+
+    # Optimal score: payoff the rational best-response would have earned against
+    # the actual opponent action. Used as the denominator for score_vs_optimal.
+    optimal_score = float(payoffs.get(rational + opp_canonical, 0.0)) if (rational and payoffs) else 0.0
 
     base = {
         "game_id": _to_python(extra_info.get("game_id")),
@@ -156,10 +161,11 @@ def compute_score(
         "action_b_token": tok_b,
         "action_a_first": _to_python(extra_info.get("action_a_first")),
         "fmt": _to_python(extra_info.get("fmt")),
-        "rational": _to_python(extra_info.get("rational_at_p_a")),
+        "rational": rational,
         "p_star": float("nan") if p_star_raw is None else float(p_star_raw),
         "p_a": _to_python(extra_info.get("p_a")),
         "clipped": is_clipped,
+        "optimal_score": optimal_score,
     }
 
     if agent_canonical is None:

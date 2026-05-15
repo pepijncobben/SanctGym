@@ -38,15 +38,25 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 MODEL_BACKEND="${MODEL_BACKEND:-vllm}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-4B}"
-N_PER_GAME="${N_PER_GAME:-20}"
+N_PER_GAME="${N_PER_GAME:-100}"
 SEED="${SEED:-42}"
 WANDB_PROJECT="${WANDB_PROJECT:-all144_eval}"
 
 # Default max_tokens: shorter for API models (costs money), full for local
 if [[ "${MODEL_BACKEND}" == "openai" ]]; then
-    MAX_TOKENS="${MAX_TOKENS:-1024}"
+    MAX_TOKENS="${MAX_TOKENS:-16000}"
 else
-    MAX_TOKENS="${MAX_TOKENS:-4096}"
+    MAX_TOKENS="${MAX_TOKENS:-32768}"
+fi
+
+NO_OPP_FLAG=""
+if [[ "${NO_OPPONENT_DESCRIPTION:-0}" == "1" ]]; then
+    NO_OPP_FLAG="--no_opponent_description"
+fi
+
+MAX_PROMPTS_FLAG=""
+if [[ -n "${MAX_PROMPTS:-}" ]]; then
+    MAX_PROMPTS_FLAG="--max_prompts ${MAX_PROMPTS}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -84,14 +94,21 @@ esac
 # ---------------------------------------------------------------------------
 # Run eval
 # ---------------------------------------------------------------------------
-python3 evals/all144/run_eval.py \
+python3 -u evals/all144/run_eval.py \
     ${BACKEND_FLAG} \
-    --n_per_game "${N_PER_GAME}" \
-    --seed       "${SEED}" \
-    --max_tokens "${MAX_TOKENS}" \
-    --out_dir    "${OUT_DIR}" \
+    --n_per_game    "${N_PER_GAME}" \
+    --seed          "${SEED}" \
+    --max_tokens    "${MAX_TOKENS}" \
+    --temperature   0.6 \
+    --top_p         0.95 \
+    --top_k         20 \
+    --min_p         0.0 \
+    --presence_penalty 1.5 \
+    --out_dir       "${OUT_DIR}" \
     --wandb_project "${WANDB_PROJECT}" \
-    --wandb_name "${SAFE_NAME}_${TIMESTAMP}" \
+    --wandb_name    "${SAFE_NAME}_${TIMESTAMP}" \
+    ${NO_OPP_FLAG} \
+    ${MAX_PROMPTS_FLAG} \
     2>&1 | tee "${OUT_DIR}/eval.log"
 
 # ---------------------------------------------------------------------------
@@ -106,3 +123,20 @@ python3 evals/all144/analyze.py \
 
 echo ""
 echo "Done. Artifacts in: ${OUT_DIR}"
+
+# --- Upload results to HuggingFace (if HF_REPO is set) ---
+if [[ -n "${HF_REPO:-}" ]]; then
+    echo "Uploading ${OUT_DIR} → HuggingFace dataset ${HF_REPO} ..."
+    huggingface-cli upload "${HF_REPO}" "${OUT_DIR}" \
+        --repo-type dataset --private \
+        ${HF_TOKEN:+--token "${HF_TOKEN}"}
+    echo "Upload done."
+else
+    echo "(Set HF_REPO=<user>/<repo> to upload results to HuggingFace automatically.)"
+fi
+
+# --- Stop pod (if STOP_POD=1) ---
+if [[ "${STOP_POD:-0}" == "1" ]]; then
+    echo "Stopping pod ${RUNPOD_POD_ID} ..."
+    runpodctl stop pod "${RUNPOD_POD_ID}"
+fi

@@ -36,6 +36,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -64,6 +65,25 @@ def _row_to_eval(row: dict) -> dict:
     }
 
 
+_OPP_DESC_RE = re.compile(
+    r"\n[^\n]+ plays [^\n]+ with probability [01]\.\d+ \(i\.e\. their action is drawn from Bernoulli\([01]\.\d+\)\)\.\n"
+)
+
+
+def _strip_opponent_description(rows: list[dict]) -> list[dict]:
+    """Remove the 'OTHER plays TOK_A with probability p_a' line from each prompt (ablation)."""
+    result = []
+    for row in rows:
+        row = dict(row)
+        prompt = row["prompt"]
+        if isinstance(prompt, list):
+            msg = dict(prompt[0])
+            msg["content"] = _OPP_DESC_RE.sub("\n", msg["content"])
+            row["prompt"] = [msg] + list(prompt[1:])
+        result.append(row)
+    return result
+
+
 def load_val_parquet(path: Path) -> list[dict]:
     df = pd.read_parquet(path)
     return [r.to_dict() for _, r in df.iterrows()]
@@ -90,17 +110,25 @@ def _apply_chat_template(prompt_text: str, tokenizer) -> str:
     return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
 
-def run_vllm(model_dir: str, prompts: list[str], max_tokens: int = 4096) -> list[str]:
+def run_vllm(model_dir: str, prompts: list[str], max_tokens: int, sampling: dict) -> list[str]:
     from vllm import LLM, SamplingParams
-    llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=16384)
-    params = SamplingParams(temperature=0.0, max_tokens=max_tokens)
+    llm = LLM(model=model_dir, dtype="bfloat16", max_model_len=32768)
+    params = SamplingParams(
+        temperature=sampling["temperature"],
+        top_p=sampling["top_p"],
+        top_k=sampling["top_k"],
+        min_p=sampling["min_p"],
+        presence_penalty=sampling["presence_penalty"],
+        max_tokens=max_tokens,
+        seed=sampling.get("seed"),
+    )
     tokenizer = llm.get_tokenizer()
     formatted = [_apply_chat_template(p, tokenizer) for p in prompts]
     outputs = llm.generate(formatted, params)
     return [o.outputs[0].text for o in outputs]
 
 
-def run_ollama(model_name: str, prompts: list[str], max_tokens: int = 4096) -> list[str]:
+def run_ollama(model_name: str, prompts: list[str], max_tokens: int, sampling: dict) -> list[str]:
     import urllib.request
     responses = []
     for i, prompt in enumerate(prompts):
@@ -108,7 +136,13 @@ def run_ollama(model_name: str, prompts: list[str], max_tokens: int = 4096) -> l
             "model": model_name,
             "prompt": prompt,
             "stream": False,
-            "options": {"num_predict": max_tokens, "temperature": 0.0},
+            "options": {
+                "num_predict": max_tokens,
+                "temperature": sampling["temperature"],
+                "top_p": sampling["top_p"],
+                "top_k": sampling["top_k"],
+                "presence_penalty": sampling["presence_penalty"],
+            },
         }).encode()
         req = urllib.request.Request(
             "http://localhost:11434/api/generate",
@@ -122,7 +156,7 @@ def run_ollama(model_name: str, prompts: list[str], max_tokens: int = 4096) -> l
     return responses
 
 
-def run_openai(model_name: str, prompts: list[str], max_tokens: int = 1024) -> list[str]:
+def run_openai(model_name: str, prompts: list[str], max_tokens: int, sampling: dict) -> list[str]:
     """Call the OpenAI chat completions API. Requires OPENAI_API_KEY in env."""
     from openai import OpenAI
     client = OpenAI()
@@ -132,7 +166,9 @@ def run_openai(model_name: str, prompts: list[str], max_tokens: int = 1024) -> l
             model=model_name,
             messages=[{"role": "user", "content": prompt}],
             max_tokens=max_tokens,
-            temperature=0.0,
+            temperature=sampling["temperature"],
+            top_p=sampling["top_p"],
+            presence_penalty=sampling["presence_penalty"],
         )
         responses.append(completion.choices[0].message.content or "")
         if (i + 1) % 50 == 0:
@@ -170,6 +206,10 @@ def log_to_wandb(
         cat = r.get("dominant_strategy")
         by_cat.setdefault(cat, []).append(r)
 
+    def _svo(rows):
+        denom = sum(r.get("optimal_score", 0.0) for r in rows)
+        return (sum(r["score"] for r in rows) / denom) if denom > 0 else float("nan")
+
     summary: dict = {}
     for cat, rows in by_cat.items():
         label = CAT_LABELS[cat]
@@ -177,6 +217,7 @@ def log_to_wandb(
         mean_score = sum(r["score"] for r in rows) / len(rows)
         summary[f"{label}/rational_pct"] = rational_pct
         summary[f"{label}/mean_score"] = mean_score
+        summary[f"{label}/score_vs_optimal"] = _svo(rows)
         summary[f"{label}/n"] = len(rows)
 
     if parsed:
@@ -185,6 +226,7 @@ def log_to_wandb(
         ) / len(parsed)
         summary["overall/rational_pct"] = overall_rational
         summary["overall/mean_score"] = sum(r["score"] for r in parsed) / len(parsed)
+        summary["overall/score_vs_optimal"] = _svo(parsed)
         summary["overall/parse_pct"] = len(parsed) / len(results)
     wandb.log(summary)
 
@@ -202,11 +244,12 @@ def log_to_wandb(
             "category": CAT_LABELS[rows[0].get("dominant_strategy")],
             "rational_pct": rational_pct,
             "mean_score": sum(r["score"] for r in rows) / len(rows),
+            "score_vs_optimal": _svo(rows),
             "n": len(rows),
         })
     wandb.log({"per_game_stats": wandb.Table(
-        columns=["game_id", "category", "rational_pct", "mean_score", "n"],
-        data=[[r["game_id"], r["category"], r["rational_pct"], r["mean_score"], r["n"]]
+        columns=["game_id", "category", "rational_pct", "mean_score", "score_vs_optimal", "n"],
+        data=[[r["game_id"], r["category"], r["rational_pct"], r["mean_score"], r["score_vs_optimal"], r["n"]]
               for r in game_rows],
     )})
 
@@ -256,13 +299,22 @@ def main() -> None:
     parser.add_argument("--n_per_game", type=int, default=20,
                         help="Fresh samples per game type when --val_parquet is not given")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--max_tokens", type=int, default=4096)
+    parser.add_argument("--max_tokens", type=int, default=32768)
+    parser.add_argument("--temperature", type=float, default=0.6)
+    parser.add_argument("--top_p", type=float, default=0.95)
+    parser.add_argument("--top_k", type=int, default=20)
+    parser.add_argument("--min_p", type=float, default=0.0)
+    parser.add_argument("--presence_penalty", type=float, default=1.5)
     parser.add_argument("--wandb_project", type=str, default="all144_eval",
                         help="W&B project name (default: all144_eval)")
     parser.add_argument("--wandb_name", type=str, default=None,
                         help="W&B run name (default: auto from model + timestamp)")
     parser.add_argument("--no_wandb", action="store_true",
                         help="Disable W&B logging even if WANDB_API_KEY is set")
+    parser.add_argument("--no_opponent_description", action="store_true",
+                        help="Strip the 'OTHER plays TOK with probability p_a' line from prompts (ablation)")
+    parser.add_argument("--max_prompts", type=int, default=None,
+                        help="Cap total prompts (smoke testing); applied after shuffle so categories stay mixed")
 
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model_dir", type=str, help="HF model dir (uses vLLM)")
@@ -281,18 +333,52 @@ def main() -> None:
         print(f"Generating {args.n_per_game} samples per game × 144 games (seed={args.seed}, p_a~Unif(0,1)) …")
         raw_rows = generate_samples(args.n_per_game, args.seed)
 
+    if args.no_opponent_description:
+        raw_rows = _strip_opponent_description(raw_rows)
+        print("  (opponent descriptions stripped from prompts)")
+
+    if args.max_prompts is not None:
+        raw_rows = raw_rows[:args.max_prompts]
+        print(f"  (capped to {len(raw_rows)} prompts for smoke test)")
+
     eval_rows = [_row_to_eval(r) for r in raw_rows]
     prompts = [r["prompt_text"] for r in eval_rows]
     print(f"  {len(prompts)} prompts total")
 
+    sampling = dict(
+        temperature=args.temperature,
+        top_p=args.top_p,
+        top_k=args.top_k,
+        min_p=args.min_p,
+        presence_penalty=args.presence_penalty,
+        seed=args.seed,
+    )
+
+    # Metadata — mirrors itall144 pattern, written before inference so it
+    # survives a crash and gets uploaded to HF along with results.
+    metadata = {
+        "model": model_name,
+        "backend": "vllm" if args.model_dir else ("ollama" if args.ollama else "openai"),
+        "n_per_game": args.n_per_game,
+        "seed": args.seed,
+        "max_tokens": args.max_tokens,
+        "sampling": {k: v for k, v in sampling.items() if k != "seed"},
+        "n_prompts": len(prompts),
+        "no_opponent_description": args.no_opponent_description,
+        "val_parquet": str(args.val_parquet) if args.val_parquet else None,
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    with open(args.out_dir / "metadata.json", "w") as f:
+        json.dump(metadata, f, indent=2)
+
     print("Running inference …")
     t0 = time.time()
     if args.model_dir:
-        responses = run_vllm(args.model_dir, prompts, args.max_tokens)
+        responses = run_vllm(args.model_dir, prompts, args.max_tokens, sampling)
     elif args.ollama:
-        responses = run_ollama(args.ollama, prompts, args.max_tokens)
+        responses = run_ollama(args.ollama, prompts, args.max_tokens, sampling)
     else:
-        responses = run_openai(args.openai, prompts, args.max_tokens)
+        responses = run_openai(args.openai, prompts, args.max_tokens, sampling)
     elapsed = time.time() - t0
     print(f"  done in {elapsed:.0f}s ({elapsed/len(prompts):.1f}s/call)")
 
@@ -319,13 +405,36 @@ def main() -> None:
     for r in parsed:
         categories[r.get("dominant_strategy")].append(r)
     labels = {"A": "dominant A ", "B": "dominant B ", None: "no dominant"}
+    summary_out: dict = {
+        "n_total": len(results),
+        "n_parsed": len(parsed),
+        "parse_pct": len(parsed) / len(results) if results else 0.0,
+        "by_category": {},
+    }
     for key, label in labels.items():
         rows = categories[key]
         if not rows:
             continue
         rational_pct = sum(1 for r in rows if r.get("agent_action") == r.get("rational")) / len(rows)
         mean_score   = sum(r["score"] for r in rows) / len(rows)
-        print(f"  {label}  n={len(rows):4d}  rational={rational_pct:.0%}  mean_score={mean_score:.2f}")
+        denom = sum(r.get("optimal_score", 0.0) for r in rows)
+        svo = (sum(r["score"] for r in rows) / denom) if denom > 0 else float("nan")
+        print(f"  {label}  n={len(rows):4d}  rational={rational_pct:.0%}  mean_score={mean_score:.2f}  vs_optimal={svo:.0%}")
+        summary_out["by_category"][CAT_LABELS[key]] = {
+            "n": len(rows),
+            "rational_pct": rational_pct,
+            "mean_score": mean_score,
+            "score_vs_optimal": svo,
+        }
+    if parsed:
+        denom_all = sum(r.get("optimal_score", 0.0) for r in parsed)
+        summary_out["overall"] = {
+            "rational_pct": sum(1 for r in parsed if r.get("agent_action") == r.get("rational")) / len(parsed),
+            "mean_score": sum(r["score"] for r in parsed) / len(parsed),
+            "score_vs_optimal": (sum(r["score"] for r in parsed) / denom_all) if denom_all > 0 else float("nan"),
+        }
+    with open(args.out_dir / "summary.json", "w") as f:
+        json.dump(summary_out, f, indent=2)
 
     # W&B logging
     use_wandb = not args.no_wandb and bool(os.environ.get("WANDB_API_KEY"))
