@@ -276,7 +276,7 @@ def load_model(model_dir: Path, lora_dir: Path | None):
     tokenizer = AutoTokenizer.from_pretrained(str(model_dir), trust_remote_code=True)
     print(f"Loading model ...")
     model = AutoModelForCausalLM.from_pretrained(
-        str(model_dir), dtype=torch.bfloat16, device_map="cpu", trust_remote_code=True,
+        str(model_dir), torch_dtype=torch.bfloat16, device_map="auto", trust_remote_code=True,
     )
     if lora_dir is not None:
         from peft import PeftModel
@@ -352,8 +352,8 @@ def main():
     group.add_argument("--step", choices=["step-25", "step-50", "step-75", "base"])
     parser.add_argument("--think", action="store_true")
     parser.add_argument("--max_tokens", type=int, default=600)
-    parser.add_argument("--n_samples", type=int, default=1,
-                        help="Samples per probe for frequency estimation (default 1)")
+    parser.add_argument("--n_samples", type=int, default=25,
+                        help="Samples per probe for frequency estimation (default 25)")
     parser.add_argument("--probes", nargs="+",
                         help="Run only these probe IDs (default: all)")
     args = parser.parse_args()
