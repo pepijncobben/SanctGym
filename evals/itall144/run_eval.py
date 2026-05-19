@@ -423,6 +423,7 @@ async def run_episode(
     )
     score_range = optimal - pessimal
     score_vs_optimal = (total - pessimal) / score_range if score_range > 0 else float("nan")
+    score_vs_optimal_stochastic = float("nan")  # not yet implemented
 
     return {
         "game_id": game_id,
