@@ -463,10 +463,12 @@ def _apply_chat_template(messages: list[dict], tokenizer) -> str:
 def make_vllm_fn(model_dir: str, sampling: dict):
     """Async vLLM engine — episodes run concurrently, rounds within each episode are sequential."""
     from vllm import AsyncLLMEngine, AsyncEngineArgs, SamplingParams
+    n_gpus = int(os.environ.get("TENSOR_PARALLEL_SIZE", "1"))
     engine_args = AsyncEngineArgs(
         model=model_dir,
         dtype="bfloat16",
         max_model_len=32768,
+        tensor_parallel_size=n_gpus,
         disable_log_stats=True,
     )
     engine = AsyncLLMEngine.from_engine_args(engine_args)
