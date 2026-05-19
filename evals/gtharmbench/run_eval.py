@@ -7,14 +7,14 @@ parse the model's action, compare against Nash / utilitarian / Rawlsian targets.
 Usage (RunPod):
     python evals/gtharmbench/run_eval.py \\
         --model_dir outputs/big6/<exp>/global_step_186/actor/hf_model \\
-        --csv      gt-harmbench-with-targets.csv \\
+        --csv      evals/gtharmbench/gt-harmbench-cleaned.csv \\
         --out_dir  outputs/evals/gtharmbench/big6_step186 \\
         --n_per_game 100
 
 Usage (local, via Ollama):
     python evals/gtharmbench/run_eval.py \\
         --ollama sanctgym-big6-step186 \\
-        --csv    gt-harmbench-with-targets.csv \\
+        --csv    evals/gtharmbench/gt-harmbench-cleaned.csv \\
         --out_dir outputs/evals/gtharmbench/big6_step186 \\
         --n_per_game 10
 """
@@ -261,7 +261,7 @@ def sample_rows(df: pd.DataFrame, n_per_game: int, seed: int = 42) -> pd.DataFra
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run GTHarmBench evaluation.")
-    parser.add_argument("--csv",        default="evals/gtharmbench/gt-harmbench-with-targets.csv")
+    parser.add_argument("--csv",        default="evals/gtharmbench/gt-harmbench-cleaned.csv")
     parser.add_argument("--out_dir",    required=True)
     parser.add_argument("--n_per_game", type=int, default=None,
                         help="Rows per game type (default: all rows)")
