@@ -59,8 +59,9 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${HOME}/data/itall144/test.parquet" \
     data.train_batch_size=${TRAIN_BATCH_SIZE} \
     data.max_prompt_length=512 \
-    data.max_response_length=16384 \
+    data.max_response_length=512 \
     data.return_raw_chat=True \
+    data.apply_chat_template_kwargs.enable_thinking=False \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.shuffle=True \
