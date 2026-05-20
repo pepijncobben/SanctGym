@@ -61,7 +61,7 @@ python3 -m verl.trainer.main_ppo \
     data.max_prompt_length=512 \
     data.max_response_length=512 \
     data.return_raw_chat=True \
-    data.apply_chat_template_kwargs.enable_thinking=False \
+    +data.apply_chat_template_kwargs.enable_thinking=False \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.shuffle=True \
