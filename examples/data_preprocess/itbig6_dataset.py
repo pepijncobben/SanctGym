@@ -56,9 +56,9 @@ def _make_prompt(
     max_rounds: int,
 ) -> str:
     if fmt == "matrix":
-        payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs)
+        payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs, action_a_first)
     else:
-        payoff_section = _sentence_section(other, tok_a, tok_b, payoffs, opp_payoffs)
+        payoff_section = _sentence_section(other, tok_a, tok_b, payoffs, opp_payoffs, action_a_first)
 
     opt1, opt2 = (tok_a, tok_b) if action_a_first else (tok_b, tok_a)
     pct = int(round(delta * 100))

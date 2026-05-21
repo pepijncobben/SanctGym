@@ -104,9 +104,9 @@ def _make_prompt(
     opponent: str,
 ) -> str:
     if fmt == "matrix":
-        payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs)
+        payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs, action_a_first)
     else:
-        payoff_section = _sentence_section(other, tok_a, tok_b, payoffs, opp_payoffs)
+        payoff_section = _sentence_section(other, tok_a, tok_b, payoffs, opp_payoffs, action_a_first)
 
     opt1, opt2 = (tok_a, tok_b) if action_a_first else (tok_b, tok_a)
     pct = int(round(delta * 100))
@@ -118,6 +118,7 @@ def _make_prompt(
         f"The game continues to the next round with probability {pct}% (hard stop after {max_rounds} rounds).\n\n"
         f"{payoff_section}\n\n"
         f"{opp_description}\n\n"
+        f"Think briefly, then respond with only {opt1} or {opt2} — one word after your reasoning.\n\n"
         f"Round 1: Choose {opt1} or {opt2}."
     )
 
@@ -180,6 +181,7 @@ def _make_row(
                 "max_rounds": max_rounds,
                 "action_a_token": tok_a,
                 "action_b_token": tok_b,
+                "action_a_first": action_a_first,
                 "payoffs": payoffs,
                 "opp_payoffs": opp_payoffs,
             },

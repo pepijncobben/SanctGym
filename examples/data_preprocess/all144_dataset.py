@@ -181,6 +181,7 @@ def _matrix_section(
     you: str, other: str,
     tok_a: str, tok_b: str,
     payoffs: dict, opp_payoffs: dict,
+    action_a_first: bool = True,
 ) -> str:
     col_a = f"{other}: {tok_a}"
     col_b = f"{other}: {tok_b}"
@@ -203,16 +204,19 @@ def _matrix_section(
     line_a = f"{row_a:>{row_w}}  {pad(cell_aa)}  {pad(cell_ab)}"
     line_b = f"{row_b:>{row_w}}  {pad(cell_ba)}  {pad(cell_bb)}"
 
-    return f"Payoff matrix — (your payoff, their payoff):\n\n{header}\n{line_a}\n{line_b}"
+    rows = f"{line_a}\n{line_b}" if action_a_first else f"{line_b}\n{line_a}"
+    return f"Payoff matrix — (your payoff, their payoff):\n\n{header}\n{rows}"
 
 
 def _sentence_section(
     other: str,
     tok_a: str, tok_b: str,
     payoffs: dict, opp_payoffs: dict,
+    action_a_first: bool = True,
 ) -> str:
     lines = ["Your payoffs for each outcome:"]
-    for a_act, a_tok in [("A", tok_a), ("B", tok_b)]:
+    row_order = [("A", tok_a), ("B", tok_b)] if action_a_first else [("B", tok_b), ("A", tok_a)]
+    for a_act, a_tok in row_order:
         for b_act, b_tok in [("A", tok_a), ("B", tok_b)]:
             key = a_act + b_act
             lines.append(
@@ -230,9 +234,9 @@ def _make_prompt(
     p_a: float,
 ) -> str:
     if fmt == "matrix":
-        payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs)
+        payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs, action_a_first)
     else:
-        payoff_section = _sentence_section(other, tok_a, tok_b, payoffs, opp_payoffs)
+        payoff_section = _sentence_section(other, tok_a, tok_b, payoffs, opp_payoffs, action_a_first)
 
     opt1, opt2 = (tok_a, tok_b) if action_a_first else (tok_b, tok_a)
 
