@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# ItPdSdpo — SDPO training on iterated Prisoner's Dilemma.
+#
+# Trains a model to self-refine iterated-PD play via SDPO (Self-Distillation Policy
+# Optimization): each episode is rolled out once, a post-game diagnostic feedback log is built
+# from its transcript, and the policy is distilled toward a teacher-forced pass over the SAME
+# tokens conditioned on that feedback. Opening rounds (1-2) are masked from the SDPO loss.
+#
+# Prerequisites (run once per pod):
+#   python3 examples/data_preprocess/itpd_sdpo_dataset.py --local_save_dir ~/data/itpd_sdpo
+#
+# Usage:
+#   bash examples/sdpo_trainer/run_itpd_sdpo.sh
+#   MODEL_PATH=Qwen/Qwen3-4B bash examples/sdpo_trainer/run_itpd_sdpo.sh   # milestone-1/2 on known-good model
+#
+# CRITICAL: unlike the itbig6 GRPO script, this uses trainer.use_legacy_worker_impl=enable.
+# SDPO colocates the self-teacher (ref module) inside the actor worker via Role.ActorRolloutRef,
+# which only exists on the legacy worker path. use_legacy_worker_impl=disable will be rejected
+# by the SDPO guardrail in main_ppo.py. Rollout still runs through the agent loop either way.
+#
+# Cost note: SDPO adds one teacher forward pass per micro-batch (~15-30% over GRPO). There is no
+# second generation pass (single-rollout design), so no doubled rollout cost.
+
+set -x
+
+pip uninstall -y transformer-engine megatron-core 2>/dev/null || true
+
+unset CUDA_VISIBLE_DEVICES
+
+# ---------------------------------------------------------------------------
+# Scale-up knobs
+# ---------------------------------------------------------------------------
+MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3.5-4B}"
+N_GPUS="${N_GPUS:-4}"
+TP_SIZE="${TP_SIZE:-2}"
+TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-16}"
+N_STEPS="${N_STEPS:-}"           # if set, caps total_training_steps (smoke tests)
+LOG_VAL_GENERATIONS="${LOG_VAL_GENERATIONS:-30}"
+VAL_SAMPLES_PER_PROMPT="${VAL_SAMPLES_PER_PROMPT:-1}"
+SAVE_FREQ="${SAVE_FREQ:-50}"
+TEST_FREQ="${TEST_FREQ:-10}"
+# ---------------------------------------------------------------------------
+
+# Auto-generate dataset (4 opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats)
+python3 examples/data_preprocess/itpd_sdpo_dataset.py \
+    --local_save_dir "${HOME}/data/itpd_sdpo" \
+    --rows_per_opponent_train 200 \
+    --rows_per_opponent_val 40
+
+TIMESTAMP=$(date +%Y%m%d.%H%M%S)
+project_name=itpd_sdpo
+model_tag=$(basename "${MODEL_PATH}" | tr '[:upper:]' '[:lower:]' | tr '.' '_' | tr '/' '_')
+experiment_name=${model_tag}_sdpo_itpd_${TIMESTAMP}
+train_dir=outputs/${project_name}/${experiment_name}
+mkdir -p "${train_dir}"
+
+export VERL_FILE_LOGGER_PATH="${train_dir}/metrics.jsonl"
+
+validation_dir="${train_dir}/validation_generations"
+rollout_dir="${train_dir}/rollout_generations"
+mkdir -p "${validation_dir}" "${rollout_dir}"
+
+if [[ -n "${WANDB_API_KEY:-}" ]]; then
+    TRAINER_LOGGER='["console","file","wandb"]'
+    export WANDB_NOTES="ItPdSdpo — SDPO on iterated Prisoner's Dilemma. Model=${MODEL_PATH}. Opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats. Single-rollout self-refinement: post-game feedback log built per-episode, teacher-forced distillation over the same tokens, opening rounds 1-2 masked. Key metrics: critic/score/mean (episode payoff), self_distillation/fully_masked_episode_fraction, self_distillation/masked_token_fraction, actor/grad_norm. TRAIN_BATCH_SIZE=${TRAIN_BATCH_SIZE}, N_GPUS=${N_GPUS}, TP_SIZE=${TP_SIZE}."
+else
+    TRAINER_LOGGER='["console","file"]'
+fi
+
+# Optional total-steps cap for smoke tests
+STEPS_ARG=()
+if [[ -n "${N_STEPS}" ]]; then
+    STEPS_ARG=(trainer.total_training_steps="${N_STEPS}")
+fi
+
+python3 -m verl.trainer.main_ppo \
+    algorithm.adv_estimator=grpo \
+    algorithm.use_kl_in_reward=False \
+    algorithm.norm_adv_by_std_in_grpo=False \
+    algorithm.rollout_correction.rollout_is=token \
+    algorithm.rollout_correction.rollout_is_threshold=2.0 \
+    data.train_files="${HOME}/data/itpd_sdpo/train.parquet" \
+    data.val_files="${HOME}/data/itpd_sdpo/test.parquet" \
+    data.train_batch_size=${TRAIN_BATCH_SIZE} \
+    data.max_prompt_length=512 \
+    data.max_response_length=20480 \
+    data.return_raw_chat=True \
+    data.filter_overlong_prompts=True \
+    data.truncation='right' \
+    data.shuffle=True \
+    actor_rollout_ref.model.path="${MODEL_PATH}" \
+    actor_rollout_ref.model.use_remove_padding=True \
+    actor_rollout_ref.model.enable_gradient_checkpointing=True \
+    actor_rollout_ref.model.lora_rank=32 \
+    actor_rollout_ref.model.lora_alpha=64 \
+    actor_rollout_ref.actor.strategy=fsdp2 \
+    actor_rollout_ref.actor.optim.lr=1e-5 \
+    actor_rollout_ref.actor.use_dynamic_bsz=True \
+    actor_rollout_ref.actor.ppo_mini_batch_size=${TRAIN_BATCH_SIZE} \
+    actor_rollout_ref.actor.use_kl_loss=False \
+    actor_rollout_ref.actor.entropy_coeff=0 \
+    actor_rollout_ref.actor.policy_loss.loss_mode=sdpo \
+    actor_rollout_ref.actor.self_distillation.full_logit_distillation=True \
+    actor_rollout_ref.actor.self_distillation.distillation_topk=100 \
+    actor_rollout_ref.actor.self_distillation.alpha=0.5 \
+    actor_rollout_ref.actor.self_distillation.teacher_regularization=ema \
+    actor_rollout_ref.actor.self_distillation.teacher_update_rate=0.05 \
+    actor_rollout_ref.actor.self_distillation.is_clip=2.0 \
+    actor_rollout_ref.actor.self_distillation.masked_opening_rounds=2 \
+    actor_rollout_ref.actor.fsdp_config.model_dtype=bf16 \
+    actor_rollout_ref.actor.fsdp_config.param_offload=False \
+    actor_rollout_ref.actor.fsdp_config.optimizer_offload=False \
+    actor_rollout_ref.rollout.name=vllm \
+    actor_rollout_ref.rollout.tensor_model_parallel_size=${TP_SIZE} \
+    actor_rollout_ref.rollout.gpu_memory_utilization=0.7 \
+    actor_rollout_ref.rollout.max_model_len=20480 \
+    actor_rollout_ref.rollout.temperature=0.6 \
+    actor_rollout_ref.rollout.top_p=0.95 \
+    actor_rollout_ref.rollout.n=8 \
+    actor_rollout_ref.rollout.calculate_log_probs=True \
+    actor_rollout_ref.rollout.load_format=safetensors \
+    actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=True \
+    actor_rollout_ref.rollout.val_kwargs.do_sample=False \
+    actor_rollout_ref.rollout.val_kwargs.n=${VAL_SAMPLES_PER_PROMPT} \
+    actor_rollout_ref.rollout.multi_turn.enable=True \
+    actor_rollout_ref.rollout.multi_turn.max_assistant_turns=20 \
+    actor_rollout_ref.rollout.multi_turn.max_user_turns=20 \
+    actor_rollout_ref.rollout.multi_turn.interaction_config_path=examples/sdpo_trainer/config/itpd_sdpo_interaction.yaml \
+    actor_rollout_ref.rollout.agent.default_agent_loop=tool_agent \
+    actor_rollout_ref.ref.strategy=fsdp2 \
+    actor_rollout_ref.ref.fsdp_config.model_dtype=bf16 \
+    actor_rollout_ref.ref.fsdp_config.param_offload=False \
+    actor_rollout_ref.ref.log_prob_use_dynamic_bsz=True \
+    trainer.use_legacy_worker_impl=enable \
+    trainer.critic_warmup=0 \
+    trainer.logger="${TRAINER_LOGGER}" \
+    trainer.project_name="${project_name}" \
+    trainer.experiment_name="${experiment_name}" \
+    trainer.default_local_dir="${train_dir}" \
+    trainer.validation_data_dir="${validation_dir}" \
+    trainer.rollout_data_dir="${rollout_dir}" \
+    trainer.log_val_generations=${LOG_VAL_GENERATIONS} \
+    trainer.n_gpus_per_node=${N_GPUS} \
+    trainer.nnodes=1 \
+    trainer.save_freq=${SAVE_FREQ} \
+    trainer.test_freq=${TEST_FREQ} \
+    trainer.total_epochs=1 \
+    "${STEPS_ARG[@]}" \
+    2>&1 | tee "${train_dir}/train.log"

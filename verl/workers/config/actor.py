@@ -29,6 +29,7 @@ from .optimizer import OptimizerConfig
 __all__ = [
     "PolicyLossConfig",
     "RouterReplayConfig",
+    "SelfDistillationConfig",
     "ActorConfig",
     "FSDPActorConfig",
     "McoreActorConfig",
@@ -74,7 +75,9 @@ class PolicyLossConfig(BaseConfig):
     The inheritance from BaseConfig provides omegaconf.DictConfig-like interface for a dataclass config.
 
     Args:
-        loss_mode (str): Loss function mode. Options: 'vanilla', 'clip-cov', 'kl-cov', 'gpg'.
+        loss_mode (str): Loss function mode. Options: 'vanilla', 'clip-cov', 'kl-cov', 'gpg', 'sdpo'.
+            'sdpo' bypasses this registry-dispatched loss entirely (see dp_actor.py) since it
+            needs teacher log-probs in addition to (old_log_prob, log_prob, advantages).
         clip_cov_ratio (float): Ratio of tokens to be clipped for clip-cov loss.
         clip_cov_lb (float): Lower bound for clip-cov loss.
         clip_cov_ub (float): Upper bound for clip-cov loss.
@@ -90,6 +93,81 @@ class PolicyLossConfig(BaseConfig):
     kl_cov_ratio: float = 0.0002
     ppo_kl_coef: float = 0.1
     rollout_correction: RolloutCorrectionConfig = field(default_factory=RolloutCorrectionConfig)
+
+
+@dataclass
+class SelfDistillationConfig(BaseConfig):
+    """Configuration for self-distillation loss.
+
+    Ported from lasgroup/SDPO (the paper authors' verl fork), verl/workers/config/actor.py,
+    to keep the full validated config surface (including the reprompt/solution/feedback
+    templates and success_reward_threshold used by the reference's cross-rollout-group
+    mechanism). The ItPdSdpo (iterated-PD) experiment does not use the cross-rollout
+    templates — it builds the feedback text `f` per-episode from that episode's own prior
+    transcript (see verl.utils.reward_score.itpd_sdpo_feedback) and passes the round mask via
+    self_distillation_mask — but the fields are kept for parity so the config schema matches
+    the reference and the loss/actor code can be ported verbatim.
+
+    Args:
+        Distillation is enabled when policy_loss.loss_mode == "sdpo".
+        full_logit_distillation (bool): Whether to use full-logit KL distillation.
+        alpha (float): KL interpolation coefficient. 0.0=forward KL, 1.0=reverse KL, in-between=JSD.
+        success_reward_threshold (float): Minimum sequence reward to be considered successful.
+        teacher_regularization (str): Teacher regularization mode. Options: "ema", "trust-region".
+        teacher_update_rate (float): EMA update rate for teacher weights, or trust-region mixing coefficient.
+        distillation_topk (Optional[int]): If set, use top-k logits for distillation.
+        distillation_add_tail (bool): Whether to add a tail bucket for top-k distillation.
+        max_reprompt_len (int): Maximum length of the reprompted prompt.
+        reprompt_truncation (str): Truncation method for the reprompted prompt (recommended to use "right" or "error").
+        dont_reprompt_on_self_success (bool): Whether to not reprompt on self-success.
+        remove_thinking_from_demonstration (bool): Whether to remove <think>...</think> tags from successful demonstrations before reprompting.
+        is_clip (Optional[float]): Clip value for distillation IS ratio; None disables IS weighting.
+            Corrects the vLLM/SGLang-sampler vs training-forward-pass log-prob mismatch; keep enabled
+            when generating with a fast inference engine.
+        reprompt_template (str): Template for reprompting. Uses {prompt}, {solution}, {feedback} placeholders.
+        solution_template (str): Template for formatting solution section. Uses {successful_previous_attempt} placeholder.
+        feedback_template (str): Template for formatting feedback section. Uses {feedback_raw} placeholder.
+        include_environment_feedback (bool): Whether to include environment feedback in reprompting for wrong attempts.
+        environment_feedback_only_without_solution (bool): If True, only use feedback when no solution is available (ignore feedback when solution exists).
+    """
+
+    full_logit_distillation: bool = True
+    alpha: float = 0.0
+    success_reward_threshold: float = 1.0
+    teacher_regularization: str = "ema"
+    teacher_update_rate: float = 0.05
+    distillation_topk: Optional[int] = None
+    distillation_add_tail: bool = True
+    max_reprompt_len: int = 10240
+    reprompt_truncation: str = "right"
+    dont_reprompt_on_self_success: bool = False
+    remove_thinking_from_demonstration: bool = False
+    is_clip: Optional[float] = None
+    reprompt_template: str = "{prompt}{solution}{feedback}\n\nCorrectly solve the original question.\n"
+    solution_template: str = "\nCorrect solution:\n\n{successful_previous_attempt}\n\n"
+    feedback_template: str = "\nThe following is feedback from your unsuccessful earlier attempt:\n\n{feedback_raw}\n\n"
+    include_environment_feedback: bool = False
+    environment_feedback_only_without_solution: bool = False
+
+    def __post_init__(self):
+        if not 0.0 <= self.alpha <= 1.0:
+            raise ValueError(f"self_distillation.alpha must be in [0,1], got {self.alpha}")
+        valid_teacher_regularization = ["ema", "trust-region"]
+        if self.teacher_regularization not in valid_teacher_regularization:
+            raise ValueError(
+                "self_distillation.teacher_regularization must be one of "
+                f"{valid_teacher_regularization}, got {self.teacher_regularization}"
+            )
+        if not 0.0 <= self.teacher_update_rate <= 1.0:
+            raise ValueError(
+                f"self_distillation.teacher_update_rate must be in [0,1], got {self.teacher_update_rate}"
+            )
+        if self.distillation_topk is not None and self.distillation_topk <= 0:
+            raise ValueError(
+                f"self_distillation.distillation_topk must be a positive integer, got {self.distillation_topk}"
+            )
+        if self.is_clip is not None and self.is_clip <= 0:
+            raise ValueError(f"self_distillation.is_clip must be positive, got {self.is_clip}")
 
 
 @dataclass
@@ -128,6 +206,8 @@ class ActorConfig(BaseConfig):
         use_fused_kernels (bool): Whether to use custom fused kernels (e.g., FlashAttention, fused MLP).
         data_loader_seed (int): Seed for data loader. If None, uses global seed.
         router_replay (RouterReplayConfig): Configuration for router replay in MoE models.
+        self_distillation (SelfDistillationConfig): Configuration for SDPO's self-distillation
+            loss. Only read when policy_loss.loss_mode == 'sdpo'.
     """
 
     _mutable_fields = BaseConfig._mutable_fields | {
@@ -152,6 +232,7 @@ class ActorConfig(BaseConfig):
     clip_ratio_high: float = 0.2
     freeze_vision_tower: bool = False
     policy_loss: PolicyLossConfig = field(default_factory=PolicyLossConfig)
+    self_distillation: SelfDistillationConfig = field(default_factory=SelfDistillationConfig)
     clip_ratio_c: float = 3.0
     loss_agg_mode: str = "token-mean"
     loss_scale_factor: Optional[int] = None

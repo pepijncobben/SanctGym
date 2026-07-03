@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from omegaconf import DictConfig
 
 import verl.utils.torch_functional as verl_F
@@ -2481,3 +2482,141 @@ def compute_policy_loss_bypass_mode(
     pg_metrics.update(rollout_metrics)
 
     return pg_loss, pg_metrics
+
+
+# ---------------------------------------------------------------------------
+# SDPO self-distillation loss
+#
+# Ported verbatim from lasgroup/SDPO (the paper authors' verl fork,
+# https://github.com/lasgroup/SDPO), verl/trainer/ppo/core_algos.py. SanctGym is a
+# separate verl fork; this function is reused rather than reimplemented so the
+# validated rmpad/top-k/JSD math is inherited exactly.
+#
+# NOT registered via @register_policy_loss / POLICY_LOSS_REGISTRY: it needs teacher
+# log-prob distributions, not just (old_log_prob, log_prob, advantages), so it does not
+# fit the PolicyLossFn signature. Called directly from dp_actor.py's update_policy when
+# actor_rollout_ref.actor.policy_loss.loss_mode == "sdpo".
+#
+# For the ItPdSdpo (iterated-PD) experiment, self_distillation_mask is the per-episode
+# round mask (see verl.utils.reward_score.itpd_sdpo_feedback.sdpo_round_mask): opening
+# rounds are masked out because the teacher context includes the full post-game log `f`,
+# which leaks opponent behavior the student could not have known that early in a live
+# rollout.
+#
+# In the ema teacher path (this experiment's default) the teacher is ref_module_fsdp,
+# updated only by a moving average under torch.no_grad() (see dp_actor._update_teacher),
+# so teacher_*_log_probs carry no gradient — the teacher is detached by architecture, and
+# no explicit stopgrad is needed here. (trust-region mode uses TrustRegionTeacher.)
+# ---------------------------------------------------------------------------
+def compute_self_distillation_loss(
+    student_log_probs: torch.Tensor,
+    teacher_log_probs: torch.Tensor,
+    response_mask: torch.Tensor,
+    self_distillation_config: Any,
+    old_log_probs: Optional[torch.Tensor] = None,
+    student_all_log_probs: Optional[torch.Tensor] = None,
+    teacher_all_log_probs: Optional[torch.Tensor] = None,
+    student_topk_log_probs: Optional[torch.Tensor] = None,
+    teacher_topk_log_probs: Optional[torch.Tensor] = None,
+    self_distillation_mask: Optional[torch.Tensor] = None,
+    loss_agg_mode: str = "token-mean",
+    rollout_is_weights: Optional[torch.Tensor] = None,
+) -> tuple[torch.Tensor, dict[str, Any]]:
+
+    metrics = {}
+
+    loss_mask = response_mask
+    if self_distillation_mask is not None:
+        # DIVERGENCE FROM lasgroup/SDPO: the reference always treats self_distillation_mask as
+        # per-sequence (shape (batch,)) and broadcasts it across the response with .unsqueeze(1).
+        # The ItPdSdpo (iterated-PD) experiment needs per-token masking — masking the tokens of
+        # opening rounds while keeping later rounds of the *same* episode — so we accept either a
+        # per-sequence mask (batch,) [reference behavior, broadcast] or a per-token mask
+        # (batch, response_len) [used directly], detected by dimensionality.
+        if self_distillation_mask.dim() == 1:
+            self_distillation_mask = self_distillation_mask.unsqueeze(1)
+        loss_mask = loss_mask * self_distillation_mask
+
+    if self_distillation_config.full_logit_distillation:
+        use_topk = self_distillation_config.distillation_topk is not None
+        if use_topk:
+            if student_topk_log_probs is None or teacher_topk_log_probs is None:
+                raise ValueError("top-k distillation requires student_topk_log_probs and teacher_topk_log_probs.")
+
+            def add_tail(log_probs: torch.Tensor) -> torch.Tensor:
+                # Compute tail log-probability using logsumexp for numerical stability
+                # log(1 - sum(p_i)) = log(1 - exp(log_sum_exp(log(p_i))))
+                log_s = torch.logsumexp(log_probs, dim=-1, keepdim=True)
+                log_s = torch.clamp(log_s, max=-1e-7)  # Clamp to avoid log_s >= 0 (which implies sum(probs) >= 1)
+                tail_log = torch.log(-torch.expm1(log_s))  # We use the identity: 1 - exp(x) = -(exp(x) - 1); torch.expm1(x) computes (e^x - 1) with high precision for small x.
+                return torch.cat([log_probs, tail_log], dim=-1)
+
+            def renorm_topk_log_probs(logp: torch.Tensor) -> torch.Tensor:
+                logZ = torch.logsumexp(logp, dim=-1, keepdim=True)
+                return logp - logZ
+
+            student_distill_log_probs = student_topk_log_probs
+            teacher_distill_log_probs = teacher_topk_log_probs
+            if self_distillation_config.distillation_add_tail:
+                student_distill_log_probs = add_tail(student_distill_log_probs)
+                teacher_distill_log_probs = add_tail(teacher_distill_log_probs)
+            else:
+                student_distill_log_probs = renorm_topk_log_probs(student_distill_log_probs)
+                teacher_distill_log_probs = renorm_topk_log_probs(teacher_distill_log_probs)
+        else:
+            if student_all_log_probs is None or teacher_all_log_probs is None:
+                raise ValueError("full_logit_distillation requires student_all_log_probs and teacher_all_log_probs.")
+            student_distill_log_probs = student_all_log_probs
+            teacher_distill_log_probs = teacher_all_log_probs
+
+        if self_distillation_config.alpha == 0.0:
+            kl_loss = F.kl_div(
+                student_distill_log_probs, teacher_distill_log_probs, reduction="none", log_target=True
+            )
+        elif self_distillation_config.alpha == 1.0:
+            kl_loss = F.kl_div(
+                teacher_distill_log_probs, student_distill_log_probs, reduction="none", log_target=True
+            )
+        else:
+            # Compute the log of the mixture distribution
+            # log(a + b) = log(exp(log(a)) + exp(log(b))) -> for mixture
+            alpha = torch.tensor(
+                self_distillation_config.alpha,
+                dtype=student_distill_log_probs.dtype,
+                device=student_distill_log_probs.device,
+            )
+            mixture_log_probs = torch.logsumexp(
+                torch.stack([student_distill_log_probs + torch.log(1 - alpha), teacher_distill_log_probs + torch.log(alpha)]),
+                dim=0,
+            )
+            kl_teacher = F.kl_div(mixture_log_probs, teacher_distill_log_probs, reduction="none", log_target=True)
+            kl_student = F.kl_div(mixture_log_probs, student_distill_log_probs, reduction="none", log_target=True)
+            kl_loss = torch.lerp(kl_student, kl_teacher, alpha)  # Compute the Generalized Jensen-Shannon Divergence
+
+        per_token_loss = kl_loss.sum(-1)
+    else:
+        assert self_distillation_config.alpha == 1.0, "Only reverse KL is supported for non-full-logit distillation"
+        log_ratio = student_log_probs - teacher_log_probs
+        per_token_loss = log_ratio.detach() * student_log_probs
+
+    is_clip = self_distillation_config.is_clip
+    if is_clip is not None:
+        if old_log_probs is None:
+            raise ValueError("old_log_probs is required for distillation IS ratio.")
+
+        negative_approx_kl = (student_log_probs - old_log_probs).detach()
+        negative_approx_kl = torch.clamp(negative_approx_kl, min=-20.0, max=20.0)
+        ratio = torch.exp(negative_approx_kl).clamp(max=is_clip)
+        per_token_loss = per_token_loss * ratio
+
+    # Apply rollout correction weights if provided
+    if rollout_is_weights is not None:
+        per_token_loss = per_token_loss * rollout_is_weights
+
+    loss = agg_loss(
+        loss_mat=per_token_loss,
+        loss_mask=loss_mask,
+        loss_agg_mode=loss_agg_mode,
+        batch_num_tokens=loss_mask.sum().clamp(min=1.0),
+    )
+    return loss, metrics

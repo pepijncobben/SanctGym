@@ -410,6 +410,15 @@ class ToolAgentLoop(AgentLoopBase):
         if reward is not None:
             agent_data.turn_scores.append(reward)
 
+        # Surface any episode-level fields the interaction attaches to its metrics dict on the
+        # terminating round (e.g. ItPdSdpoInteraction's payoff_history / opponent_moves, used to
+        # build the SDPO feedback log). These flow through extra_fields -> non_tensor_batch via
+        # AgentLoopOutput.extra_fields. Without this the interaction's terminating meta is dropped.
+        if metrics:
+            for key in ("payoff_history", "agent_moves", "opponent_moves"):
+                if key in metrics:
+                    agent_data.extra_fields[key] = metrics[key]
+
         # Update prompt with user responses (similar to _handle_processing_tools_state)
         response_ids = await self.apply_chat_template(
             add_messages,

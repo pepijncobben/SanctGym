@@ -854,6 +854,10 @@ class AgentLoopWorker:
             "min_global_steps",
             "max_global_steps",
             "extras",
+            # ItPdSdpo episode transcript, surfaced by ItPdSdpoInteraction for the SDPO feedback log.
+            "payoff_history",
+            "agent_moves",
+            "opponent_moves",
         }
         all_keys = set(key for input_item in inputs for key in input_item.extra_fields) | default_extra_keys
         for key in all_keys:

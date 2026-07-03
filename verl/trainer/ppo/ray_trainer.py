@@ -491,6 +491,101 @@ class RayPPOTrainer:
 
         return gen_batch
 
+    def _maybe_build_itpd_sdpo_batch(self, batch: DataProto) -> Optional[tuple[DataProto, dict[str, float]]]:
+        """Build SDPO teacher inputs + per-token round mask for the ItPdSdpo (iterated-PD) experiment.
+
+        Self-refinement design (NOT the reference's cross-rollout-group mechanism): the teacher's
+        feedback text is a post-game diagnostic log of *this same rollout's* episode, built from the
+        per-round transcript surfaced by ItPdSdpoInteraction (payoff_history / opponent_moves in
+        non_tensor_batch). The teacher forward pass runs over the *same* response tokens but with the
+        feedback log inserted before them; the SDPO loss then distills teacher -> student. Opening
+        rounds are masked per-token (see sdpo_token_mask_from_response_mask).
+
+        Returns None when SDPO is not active. Produces the four keys dp_actor.update_policy requires:
+        teacher_input_ids, teacher_attention_mask, teacher_position_ids, self_distillation_mask.
+        """
+        actor_cfg = self.config.actor_rollout_ref.actor
+        self_distillation_cfg = actor_cfg.get("self_distillation", None)
+        loss_mode = actor_cfg.policy_loss.get("loss_mode", "vanilla")
+        if self_distillation_cfg is None or loss_mode != "sdpo":
+            return None
+
+        from verl.utils.model import compute_position_id_with_mask
+        from verl.utils.reward_score.itpd_sdpo_feedback import (
+            format_feedback_log,
+            sdpo_token_mask_from_response_mask,
+        )
+
+        device = batch.batch["input_ids"].device
+        response_mask = batch.batch["response_mask"]
+        responses = batch.batch["responses"]
+        batch_size = batch.batch.batch_size[0]
+
+        payoff_history_arr = batch.non_tensor_batch.get("payoff_history")
+        agent_moves_arr = batch.non_tensor_batch.get("agent_moves")
+        opponent_moves_arr = batch.non_tensor_batch.get("opponent_moves")
+        prompt_texts = [msgs[-1]["content"] for msgs in batch.non_tensor_batch["raw_prompt"]]
+
+        # Per-token round mask: mask the first masked_opening_rounds agent-turn runs of each
+        # episode's response. Shape (batch, response_len), multiplied into the loss's response mask.
+        masked_opening_rounds = self_distillation_cfg.get("masked_opening_rounds", 2)
+        token_mask_rows = [
+            sdpo_token_mask_from_response_mask(response_mask[i], masked_opening_rounds)
+            for i in range(batch_size)
+        ]
+        self_distillation_mask = torch.tensor(token_mask_rows, dtype=torch.float32, device=device)
+
+        def _teacher_message(i: int) -> list[dict]:
+            system_messages = list(batch.non_tensor_batch["raw_prompt"][i][:-1])
+            payoff_history = payoff_history_arr[i] if payoff_history_arr is not None else None
+            opponent_moves = opponent_moves_arr[i] if opponent_moves_arr is not None else None
+            if payoff_history is None or opponent_moves is None or len(payoff_history) == 0:
+                # No transcript (e.g. unscored/degenerate episode) — fall back to the plain prompt.
+                # Its round mask will typically be all-zero anyway, so it contributes nothing.
+                reprompt_text = prompt_texts[i]
+            else:
+                # format_feedback_log wants (agent_canonical, opp_canonical) per-round history;
+                # ItPdSdpoInteraction surfaces both sides (agent_moves, opponent_moves) plus payoffs.
+                agent_i = agent_moves_arr[i] if agent_moves_arr is not None else [None] * len(opponent_moves)
+                history = list(zip(list(agent_i), list(opponent_moves)))
+                feedback = format_feedback_log(history, list(payoff_history))
+                reprompt_text = f"{prompt_texts[i]}\n\n{feedback}"
+            return system_messages + [{"role": "user", "content": reprompt_text}]
+
+        messages = [_teacher_message(i) for i in range(batch_size)]
+        apply_kwargs = self.config.data.apply_chat_template_kwargs or {}
+        enable_thinking = apply_kwargs.get("enable_thinking", True)
+        teacher_prompt = self.tokenizer.apply_chat_template(
+            messages,
+            tokenize=True,
+            return_tensors="pt",
+            return_dict=True,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
+            max_length=self_distillation_cfg.get("max_reprompt_len", 10240),
+            padding=True,
+            truncation=True,
+        )
+        teacher_input_ids = torch.cat([teacher_prompt["input_ids"].to(device), responses], dim=1)
+        teacher_attention_mask = torch.cat([teacher_prompt["attention_mask"].to(device), response_mask], dim=1)
+        teacher_position_ids = compute_position_id_with_mask(teacher_attention_mask)
+
+        metrics = {
+            "self_distillation/masked_token_fraction": 1.0
+            - (self_distillation_mask.sum() / response_mask.sum().clamp(min=1.0)).item(),
+            "self_distillation/fully_masked_episode_fraction": (
+                (self_distillation_mask.sum(dim=1) == 0).float().mean().item()
+            ),
+        }
+        return DataProto.from_dict(
+            tensors={
+                "teacher_input_ids": teacher_input_ids,
+                "teacher_attention_mask": teacher_attention_mask,
+                "teacher_position_ids": teacher_position_ids,
+                "self_distillation_mask": self_distillation_mask,
+            }
+        ), metrics
+
     def _compute_reward_colocate(self, batch: DataProto) -> tuple[torch.Tensor, dict[str, Any]] | torch.Tensor:
         """
         compute reward use colocate reward model
@@ -1453,6 +1548,15 @@ class RayPPOTrainer:
 
                         if reward_extra_infos_dict:
                             batch.non_tensor_batch.update({k: np.array(v) for k, v in reward_extra_infos_dict.items()})
+
+                        # SDPO (ItPdSdpo): build the teacher-conditioned inputs + per-token round
+                        # mask and union them into the batch for dp_actor.update_policy. No-op unless
+                        # loss_mode == "sdpo".
+                        sdpo_data = self._maybe_build_itpd_sdpo_batch(batch)
+                        if sdpo_data is not None:
+                            sdpo_batch, sdpo_metrics = sdpo_data
+                            batch = batch.union(sdpo_batch)
+                            metrics.update(sdpo_metrics)
 
                         # compute rewards. apply_kl_penalty if available
                         if self.config.algorithm.use_kl_in_reward:

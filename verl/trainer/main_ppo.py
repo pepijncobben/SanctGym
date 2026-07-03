@@ -127,6 +127,18 @@ class TaskRunner:
 
         use_legacy_worker_impl = config.trainer.get("use_legacy_worker_impl", "auto")
 
+        # SDPO self-distillation: the self-teacher is a reference module colocated inside the
+        # actor worker (Role.ActorRolloutRef on the legacy path). Guardrails ported from
+        # lasgroup/SDPO: (1) SDPO must not also use KL regularization (the ref module would be
+        # doing double duty), (2) SDPO needs the legacy worker impl to colocate the teacher.
+        self_distillation_cfg = config.actor_rollout_ref.actor.get("self_distillation", None)
+        loss_mode = config.actor_rollout_ref.actor.policy_loss.get("loss_mode", "vanilla")
+        self_distillation_needs_ref = self_distillation_cfg is not None and loss_mode == "sdpo"
+        if self_distillation_needs_ref and need_reference_policy(config):
+            raise ValueError("SDPO cannot share the reference policy with KL regularization.")
+        if self_distillation_needs_ref and use_legacy_worker_impl == "disable":
+            raise ValueError("SDPO requires the legacy worker implementation to colocate the teacher.")
+
         # use new model engine implementation
         if use_legacy_worker_impl == "disable":
             from verl.workers.engine_workers import ActorRolloutRefWorker
@@ -173,8 +185,10 @@ class TaskRunner:
         else:
             raise NotImplementedError
 
-        self.role_worker_mapping[Role.ActorRollout] = ray.remote(actor_rollout_cls)
-        self.mapping[Role.ActorRollout] = "global_pool"
+        # SDPO colocates the teacher (ref module) inside the actor worker via ActorRolloutRef.
+        actor_role = Role.ActorRolloutRef if self_distillation_needs_ref else Role.ActorRollout
+        self.role_worker_mapping[actor_role] = ray.remote(actor_rollout_cls)
+        self.mapping[actor_role] = "global_pool"
         return actor_rollout_cls, ray_worker_group_cls
 
     def add_critic_worker(self, config):

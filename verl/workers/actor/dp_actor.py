@@ -19,6 +19,8 @@ Single Process Actor
 
 import logging
 import os
+from types import SimpleNamespace
+from typing import Optional
 
 import torch
 from torch import nn
@@ -27,7 +29,7 @@ from torch.distributed.tensor import DTensor
 
 import verl.utils.torch_functional as verl_F
 from verl import DataProto
-from verl.trainer.ppo.core_algos import agg_loss, get_policy_loss_fn, kl_penalty
+from verl.trainer.ppo.core_algos import agg_loss, compute_self_distillation_loss, get_policy_loss_fn, kl_penalty
 from verl.utils.attention_utils import index_first_axis, pad_input, rearrange, unpad_input
 from verl.utils.device import get_device_id, get_device_name
 from verl.utils.fsdp_utils import FSDPModule, fsdp2_clip_grad_norm_
@@ -36,7 +38,12 @@ from verl.utils.py_functional import append_to_dict
 from verl.utils.seqlen_balancing import prepare_dynamic_batch, restore_dynamic_batch
 from verl.utils.torch_dtypes import PrecisionType
 from verl.utils.torch_functional import logprobs_from_logits
-from verl.utils.ulysses import gather_outputs_and_unpad, ulysses_pad, ulysses_pad_and_slice_inputs
+from verl.utils.ulysses import (
+    gather_outputs_and_unpad,
+    slice_input_tensor,
+    ulysses_pad,
+    ulysses_pad_and_slice_inputs,
+)
 from verl.workers.actor import BasePPOActor
 from verl.workers.config import ActorConfig
 
@@ -44,6 +51,30 @@ __all__ = ["DataParallelPPOActor"]
 
 logger = logging.getLogger(__file__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
+
+
+class TrustRegionTeacher(nn.Module):
+    """SDPO trust-region self-teacher: a forward-only module returning logits that interpolate
+    between a frozen reference module and the live student, per the trust-region regularization
+    mode. Ported from lasgroup/SDPO. Only used when
+    actor.self_distillation.teacher_regularization == "trust-region"; the default "ema" mode
+    instead reuses ref_module_fsdp directly (see fsdp_workers.py) and updates it via
+    DataParallelPPOActor._update_teacher.
+    """
+
+    def __init__(self, ref_module: nn.Module, student_module: nn.Module, mix_coef: float) -> None:
+        super().__init__()
+        self.ref_module = ref_module
+        self.student_module = student_module
+        self.mix_coef = float(mix_coef)
+
+    def forward(self, *args, **kwargs):
+        ref_out = self.ref_module(*args, **kwargs)
+        student_out = self.student_module(*args, **kwargs)
+        ref_logits = ref_out.logits if hasattr(ref_out, "logits") else ref_out[0]
+        student_logits = student_out.logits if hasattr(student_out, "logits") else student_out[0]
+        logits = torch.lerp(ref_logits, student_logits, self.mix_coef)
+        return SimpleNamespace(logits=logits)
 
 
 class DataParallelPPOActor(BasePPOActor):
@@ -60,6 +91,9 @@ class DataParallelPPOActor(BasePPOActor):
         super().__init__(config)
         self.actor_module = actor_module
         self.actor_optimizer = actor_optimizer
+        # SDPO self-teacher module; wired in by ActorRolloutRefWorker when loss_mode == "sdpo"
+        # (ref_module_fsdp for ema, or a TrustRegionTeacher for trust-region). None otherwise.
+        self.teacher_module: Optional[nn.Module] = None
         role = "Ref" if actor_optimizer is None else "Actor"
 
         self.use_remove_padding = self.config.get("use_remove_padding", False)
@@ -110,283 +144,420 @@ class DataParallelPPOActor(BasePPOActor):
                 f"{self.use_fused_kernels=} or {self.use_prefix_grouper=} for now."
             )
 
+    def _update_teacher(self) -> None:
+        """EMA update of the SDPO self-teacher: teacher <- (1-r)*teacher + r*student.
+
+        No-op unless loss_mode == "sdpo" and teacher_regularization == "ema". Ported from
+        lasgroup/SDPO. Called once per update_policy (after the optimizer step) so the teacher
+        tracks the student with a lag, keeping it feedback-informed without collapsing onto it.
+        """
+        self_distillation_cfg = getattr(self.config, "self_distillation", None)
+        loss_mode = self.config.policy_loss.get("loss_mode", "vanilla")
+        if not self_distillation_cfg or loss_mode != "sdpo":
+            return
+        teacher_regularization = getattr(self_distillation_cfg, "teacher_regularization", "ema")
+        if teacher_regularization != "ema":
+            return
+        update_rate = getattr(self_distillation_cfg, "teacher_update_rate", 0.0)
+        if update_rate == 0.0:
+            return
+        if self.teacher_module is None or self.teacher_module is self.actor_module:
+            raise ValueError("EMA teacher requires a separate teacher_module in the actor worker.")
+        with torch.no_grad():
+            for teacher_param, student_param in zip(
+                self.teacher_module.parameters(),
+                self.actor_module.parameters(),
+            ):
+                student_data = student_param.data.to(device=teacher_param.device)
+                teacher_param.data.mul_(1.0 - update_rate).add_(student_data, alpha=update_rate)
+
     def _forward_micro_batch(
-        self, micro_batch: dict[str, torch.Tensor], temperature: float, calculate_entropy: bool = False
-    ) -> dict[str, torch.Tensor]:
-        """
-        Returns:
-            dict[str, torch.Tensor]:
-                log_probs: (bs, response_len)
-                if calculate_entropy is True:
-                    entropys: (bs, response_len)
-                if calculate_sum_pi_squared is False:
-                    sum_pi_squared: (bs, response_len)
-        """
-        calculate_sum_pi_squared = self.config.get("calculate_sum_pi_squared", False)
-        sum_pi_squared_checkpointing = self.config.get("sum_pi_squared_checkpointing", False)
-        # PrefixGrouper path for shared-prefix optimization
-        if self.use_prefix_grouper:
-            can_use_pg = (
-                not self.use_remove_padding
-                and not self.use_ulysses_sp
-                and not self.use_fused_kernels
-                and not self.use_dynamic_bsz
-            )
-            if can_use_pg and "response_mask" in micro_batch and "uid" in micro_batch:
-                from verl.trainer.ppo.prefix_grouper_utils import forward_micro_batch_with_prefix_grouper
+            self,
+            micro_batch: dict[str, torch.Tensor],
+            temperature: float,
+            calculate_entropy: bool = False,
+            return_all_logps: bool = False,
+            distill_topk: Optional[int] = None,
+            topk_indices: Optional[torch.Tensor] = None,
+            module: Optional[nn.Module] = None,
+        ) -> dict[str, torch.Tensor]:
+            """
+            Returns:
+                dict[str, torch.Tensor]:
+                    log_probs: (bs, response_len)
+                    if calculate_entropy is True:
+                        entropys: (bs, response_len)
+                    if calculate_sum_pi_squared is False:
+                        sum_pi_squared: (bs, response_len)
+                    if distill_topk or topk_indices is set:
+                        topk_logps: (bs, response_len, k)
+                        topk_indices: (bs, response_len, k)
+            """
+            calculate_sum_pi_squared = self.config.get("calculate_sum_pi_squared", False)
+            sum_pi_squared_checkpointing = self.config.get("sum_pi_squared_checkpointing", False)
+            use_topk = distill_topk is not None or topk_indices is not None
+            compute_all_logps = return_all_logps and not use_topk
+            return_topk_indices = use_topk and topk_indices is None
+            if (return_all_logps or use_topk) and self.use_fused_kernels:
+                raise ValueError("Logit distillation requires disabling fused kernels.")
 
-                return forward_micro_batch_with_prefix_grouper(
-                    micro_batch=micro_batch,
-                    model=self.actor_module,
-                    temperature=temperature,
-                    calculate_entropy=calculate_entropy,
-                    device_name=self.device_name,
-                    param_dtype=self.param_dtype,
-                    use_chunking_entropy=self.config.get("entropy_from_logits_with_chunking", False),
+            model = module or self.actor_module
+
+            # PrefixGrouper path for shared-prefix optimization
+            if self.use_prefix_grouper:
+                can_use_pg = (
+                    not self.use_remove_padding
+                    and not self.use_ulysses_sp
+                    and not self.use_fused_kernels
+                    and not self.use_dynamic_bsz
+                    and not return_all_logps
+                    and not use_topk
                 )
+                if can_use_pg and "response_mask" in micro_batch and "uid" in micro_batch:
+                    from verl.trainer.ppo.prefix_grouper_utils import forward_micro_batch_with_prefix_grouper
 
-        response_length = micro_batch["responses"].size(-1)
-        multi_modal_inputs = {}
-        if "multi_modal_inputs" in micro_batch.keys():
-            from verl.utils.model import extract_multi_modal_inputs
-
-            multi_modal_inputs = extract_multi_modal_inputs(micro_batch["multi_modal_inputs"])
-
-        with torch.autocast(device_type=self.device_name, dtype=self.param_dtype):
-            input_ids = micro_batch["input_ids"]
-            batch_size, seqlen = input_ids.shape
-            attention_mask = micro_batch["attention_mask"]
-            position_ids = micro_batch["position_ids"]
-            entropy = None
-            if position_ids.dim() == 3:  # qwen2vl mrope
-                position_ids = position_ids.transpose(0, 1)  # (bsz, 4, seqlen) -> (4, bsz, seqlen)
-
-            if self.use_remove_padding:
-                input_ids_rmpad, indices, cu_seqlens, *_ = unpad_input(
-                    input_ids.unsqueeze(-1), attention_mask
-                )  # input_ids_rmpad (total_nnz, ...)
-                input_ids_rmpad = input_ids_rmpad.transpose(0, 1)  # (1, total_nnz)
-
-                # unpad the position_ids to align the rotary
-                if position_ids.dim() == 3:
-                    position_ids_rmpad = (
-                        index_first_axis(rearrange(position_ids, "c b s ... -> (b s) c ..."), indices)
-                        .transpose(0, 1)
-                        .unsqueeze(1)
-                    )  # (4, bsz, seqlen) -> (4, 1, bsz * seqlen)
-                else:
-                    position_ids_rmpad = index_first_axis(
-                        rearrange(position_ids.unsqueeze(-1), "b s ... -> (b s) ..."), indices
-                    ).transpose(0, 1)
-
-                is_mask_all_zero = attention_mask.sum() == 0
-                if is_mask_all_zero:
-                    input_ids_rmpad = torch.zeros(
-                        (1, self.ulysses_sequence_parallel_size),
-                        device=input_ids.device,
-                        dtype=input_ids.dtype,
+                    return forward_micro_batch_with_prefix_grouper(
+                        micro_batch=micro_batch,
+                        model=model,
+                        temperature=temperature,
+                        calculate_entropy=calculate_entropy,
+                        device_name=self.device_name,
+                        param_dtype=self.param_dtype,
+                        use_chunking_entropy=self.config.get("entropy_from_logits_with_chunking", False),
                     )
+
+            response_length = micro_batch["responses"].size(-1)
+            multi_modal_inputs = {}
+            if "multi_modal_inputs" in micro_batch.keys():
+                from verl.utils.model import extract_multi_modal_inputs
+
+                multi_modal_inputs = extract_multi_modal_inputs(micro_batch["multi_modal_inputs"])
+
+            with torch.autocast(device_type=self.device_name, dtype=self.param_dtype):
+                input_ids = micro_batch["input_ids"]
+                batch_size, seqlen = input_ids.shape
+                attention_mask = micro_batch["attention_mask"]
+                position_ids = micro_batch["position_ids"]
+                entropy = None
+                if position_ids.dim() == 3:  # qwen2vl mrope
+                    position_ids = position_ids.transpose(0, 1)  # (bsz, 4, seqlen) -> (4, bsz, seqlen)
+
+                if self.use_remove_padding:
+                    input_ids_rmpad, indices, cu_seqlens, *_ = unpad_input(
+                        input_ids.unsqueeze(-1), attention_mask
+                    )  # input_ids_rmpad (total_nnz, ...)
+                    input_ids_rmpad = input_ids_rmpad.transpose(0, 1)  # (1, total_nnz)
+
+                    # unpad the position_ids to align the rotary
                     if position_ids.dim() == 3:
-                        position_ids_rmpad = torch.zeros(
-                            (position_ids.shape[0], 1, self.ulysses_sequence_parallel_size),
-                            device=position_ids.device,
-                            dtype=position_ids.dtype,
-                        )
+                        position_ids_rmpad = (
+                            index_first_axis(rearrange(position_ids, "c b s ... -> (b s) c ..."), indices)
+                            .transpose(0, 1)
+                            .unsqueeze(1)
+                        )  # (4, bsz, seqlen) -> (4, 1, bsz * seqlen)
                     else:
-                        position_ids_rmpad = torch.zeros(
+                        position_ids_rmpad = index_first_axis(
+                            rearrange(position_ids.unsqueeze(-1), "b s ... -> (b s) ..."), indices
+                        ).transpose(0, 1)
+
+                    is_mask_all_zero = attention_mask.sum() == 0
+                    if is_mask_all_zero:
+                        input_ids_rmpad = torch.zeros(
                             (1, self.ulysses_sequence_parallel_size),
-                            device=position_ids.device,
-                            dtype=position_ids.dtype,
+                            device=input_ids.device,
+                            dtype=input_ids.dtype,
                         )
-
-                if "image_bound" in multi_modal_inputs:
-                    from verl.utils.dataset.vision_utils import process_multi_modal_inputs_for_minicpmo
-
-                    multi_modal_inputs = process_multi_modal_inputs_for_minicpmo(
-                        input_ids, attention_mask, position_ids, cu_seqlens, multi_modal_inputs
-                    )
-
-                # for compute the log_prob
-                input_ids_rmpad_rolled = torch.roll(input_ids_rmpad, shifts=-1, dims=1)  # (1, total_nnz)
-
-                # pad and slice the inputs if sp > 1
-                if self.use_ulysses_sp:
-                    is_vlm_model = hasattr(
-                        getattr(self.actor_module, "module", self.actor_module).config, "vision_config"
-                    )
-                    if is_vlm_model:
-                        # vlm model's inputs will be sliced after embedding
-                        input_ids_rmpad, position_ids_rmpad, pad_size = ulysses_pad(
-                            input_ids_rmpad,
-                            position_ids_rmpad=position_ids_rmpad,
-                            sp_size=self.ulysses_sequence_parallel_size,
-                        )
-                    else:
-                        input_ids_rmpad, position_ids_rmpad, pad_size = ulysses_pad_and_slice_inputs(
-                            input_ids_rmpad,
-                            position_ids_rmpad=position_ids_rmpad,
-                            sp_size=self.ulysses_sequence_parallel_size,
-                        )
-                    input_ids_rmpad_rolled, _, _ = ulysses_pad_and_slice_inputs(
-                        input_ids_rmpad_rolled,
-                        position_ids_rmpad=None,
-                        sp_size=self.ulysses_sequence_parallel_size,
-                    )
-
-                input_ids_rmpad_rolled = input_ids_rmpad_rolled.squeeze(0)  # ((total_nnz / sp) + pad)
-
-                # only pass input_ids and position_ids to enable flash_attn_varlen
-                extra_args = {}
-                if self.use_fused_kernels:
-                    extra_args["temperature"] = temperature
-                    extra_args["return_dict"] = True
-
-                output = self.actor_module(
-                    input_ids=input_ids_rmpad,
-                    attention_mask=None,
-                    position_ids=position_ids_rmpad,
-                    **multi_modal_inputs,
-                    use_cache=False,
-                    **extra_args,
-                )  # prevent model thinks we are generating
-
-                if self.use_fused_kernels:
-                    log_probs = output.log_probs.squeeze(0)  # (total_nnz,)
-                    entropy_rmpad = output.entropy.squeeze(0)  # (total_nnz,)
-
-                else:
-                    logits_rmpad = output.logits.squeeze(0)  # (total_nnz, vocab_size)
-                    logits_rmpad.div_(temperature)
-
-                    # if use_sp: ((total_nnz / sp) + pad) ; if not use_sp: (batch, seqlen)
-                    inplace_backward = True
-                    if calculate_entropy:
-                        inplace_backward = False
-                    log_probs = logprobs_from_logits(
-                        logits=logits_rmpad,
-                        labels=input_ids_rmpad_rolled,
-                        inplace_backward=inplace_backward,
-                    )
-
-                    # compute entropy
-                    if calculate_entropy:
-                        # ((total_nnz / sp) + pad)
-                        entropy_rmpad = (
-                            self.compute_entropy_from_logits(logits_rmpad)
-                            if not self.config.entropy_checkpointing
-                            else torch.utils.checkpoint.checkpoint(self.compute_entropy_from_logits, logits_rmpad)
-                        )
-
-                    # Compute sum_pi_squared if requested (for optimal_token_baseline)
-                    if calculate_sum_pi_squared:
-                        sum_pi_squared_rmpad = (
-                            self.calculate_sum_pi_squared_from_logits(logits_rmpad)
-                            if not sum_pi_squared_checkpointing
-                            else torch.utils.checkpoint.checkpoint(
-                                self.calculate_sum_pi_squared_from_logits, logits_rmpad
+                        if position_ids.dim() == 3:
+                            position_ids_rmpad = torch.zeros(
+                                (position_ids.shape[0], 1, self.ulysses_sequence_parallel_size),
+                                device=position_ids.device,
+                                dtype=position_ids.dtype,
                             )
+                        else:
+                            position_ids_rmpad = torch.zeros(
+                                (1, self.ulysses_sequence_parallel_size),
+                                device=position_ids.device,
+                                dtype=position_ids.dtype,
+                            )
+
+                    if "image_bound" in multi_modal_inputs:
+                        from verl.utils.dataset.vision_utils import process_multi_modal_inputs_for_minicpmo
+
+                        multi_modal_inputs = process_multi_modal_inputs_for_minicpmo(
+                            input_ids, attention_mask, position_ids, cu_seqlens, multi_modal_inputs
                         )
 
-                # gather log_prob if sp > 1
-                if self.use_ulysses_sp:
-                    # gather and unpad for the ulysses sp
-                    log_probs = gather_outputs_and_unpad(
-                        log_probs,
-                        gather_dim=0,
-                        unpad_dim=0,
-                        padding_size=pad_size,
-                    )
-                    if calculate_entropy:
-                        entropy_rmpad = gather_outputs_and_unpad(
-                            entropy_rmpad,
+                    # for compute the log_prob
+                    input_ids_rmpad_rolled = torch.roll(input_ids_rmpad, shifts=-1, dims=1)  # (1, total_nnz)
+
+                    # pad and slice the inputs if sp > 1
+                    if self.use_ulysses_sp:
+                        is_vlm_model = hasattr(
+                            getattr(model, "module", model).config,
+                            "vision_config",
+                        )
+                        if is_vlm_model:
+                            # vlm model's inputs will be sliced after embedding
+                            input_ids_rmpad, position_ids_rmpad, pad_size = ulysses_pad(
+                                input_ids_rmpad,
+                                position_ids_rmpad=position_ids_rmpad,
+                                sp_size=self.ulysses_sequence_parallel_size,
+                            )
+                        else:
+                            input_ids_rmpad, position_ids_rmpad, pad_size = ulysses_pad_and_slice_inputs(
+                                input_ids_rmpad,
+                                position_ids_rmpad=position_ids_rmpad,
+                                sp_size=self.ulysses_sequence_parallel_size,
+                            )
+                        input_ids_rmpad_rolled, _, _ = ulysses_pad_and_slice_inputs(
+                            input_ids_rmpad_rolled,
+                            position_ids_rmpad=None,
+                            sp_size=self.ulysses_sequence_parallel_size,
+                        )
+
+                    input_ids_rmpad_rolled = input_ids_rmpad_rolled.squeeze(0)  # ((total_nnz / sp) + pad)
+
+                    # only pass input_ids and position_ids to enable flash_attn_varlen
+                    extra_args = {}
+                    if self.use_fused_kernels:
+                        extra_args["temperature"] = temperature
+                        extra_args["return_dict"] = True
+
+                    output = model(
+                        input_ids=input_ids_rmpad,
+                        attention_mask=None,
+                        position_ids=position_ids_rmpad,
+                        **multi_modal_inputs,
+                        use_cache=False,
+                        **extra_args,
+                    )  # prevent model thinks we are generating
+
+                    if self.use_fused_kernels:
+                        log_probs = output.log_probs.squeeze(0)  # (total_nnz,)
+                        entropy_rmpad = output.entropy.squeeze(0)  # (total_nnz,)
+
+                    else:
+                        logits_rmpad = output.logits.squeeze(0)  # (total_nnz, vocab_size)
+                        logits_rmpad.div_(temperature)
+                        all_logps_rmpad = torch.log_softmax(logits_rmpad, dim=-1) if compute_all_logps else None
+
+                        # if use_sp: ((total_nnz / sp) + pad) ; if not use_sp: (batch, seqlen)
+                        inplace_backward = True
+                        if calculate_entropy:
+                            inplace_backward = False
+                        log_probs = logprobs_from_logits(
+                            logits=logits_rmpad,
+                            labels=input_ids_rmpad_rolled,
+                            inplace_backward=inplace_backward,
+                        )
+
+                        # compute entropy
+                        if calculate_entropy:
+                            # ((total_nnz / sp) + pad)
+                            entropy_rmpad = (
+                                self.compute_entropy_from_logits(logits_rmpad)
+                                if not self.config.entropy_checkpointing
+                                else torch.utils.checkpoint.checkpoint(self.compute_entropy_from_logits, logits_rmpad)
+                            )
+
+                        if use_topk:
+                            if topk_indices is None:
+                                topk = min(distill_topk, logits_rmpad.shape[-1])
+                                topk_logits_rmpad, topk_indices_rmpad = torch.topk(logits_rmpad, topk, dim=-1)
+                            else:
+                                topk = topk_indices.size(-1)
+                                full_topk_indices = torch.zeros(
+                                    batch_size,
+                                    seqlen,
+                                    topk,
+                                    device=topk_indices.device,
+                                    dtype=topk_indices.dtype,
+                                )
+                                full_topk_indices[:, -response_length - 1 : -1, :] = topk_indices
+                                topk_indices_rmpad = index_first_axis(
+                                    rearrange(full_topk_indices, "b s k -> (b s) k"), indices
+                                )
+                                if self.use_ulysses_sp:
+                                    topk_indices_rmpad = slice_input_tensor(
+                                        topk_indices_rmpad.unsqueeze(0), dim=1, padding=True
+                                    ).squeeze(0)
+                                topk_logits_rmpad = torch.gather(logits_rmpad, dim=-1, index=topk_indices_rmpad)
+                            logsumexp_rmpad = torch.logsumexp(logits_rmpad, dim=-1, keepdim=True)
+                            topk_logps_rmpad = topk_logits_rmpad - logsumexp_rmpad
+
+                        # Compute sum_pi_squared if requested (for optimal_token_baseline)
+                        if calculate_sum_pi_squared:
+                            sum_pi_squared_rmpad = (
+                                self.calculate_sum_pi_squared_from_logits(logits_rmpad)
+                                if not sum_pi_squared_checkpointing
+                                else torch.utils.checkpoint.checkpoint(
+                                    self.calculate_sum_pi_squared_from_logits, logits_rmpad
+                                )
+                            )
+
+                    # gather log_prob if sp > 1
+                    if self.use_ulysses_sp:
+                        # gather and unpad for the ulysses sp
+                        log_probs = gather_outputs_and_unpad(
+                            log_probs,
                             gather_dim=0,
                             unpad_dim=0,
                             padding_size=pad_size,
                         )
-                    if calculate_sum_pi_squared:
-                        sum_pi_squared_rmpad = gather_outputs_and_unpad(
-                            sum_pi_squared_rmpad, gather_dim=0, unpad_dim=0, padding_size=pad_size
-                        )
+                        if calculate_entropy:
+                            entropy_rmpad = gather_outputs_and_unpad(
+                                entropy_rmpad,
+                                gather_dim=0,
+                                unpad_dim=0,
+                                padding_size=pad_size,
+                            )
+                        if use_topk:
+                            topk_logps_rmpad = gather_outputs_and_unpad(
+                                topk_logps_rmpad,
+                                gather_dim=0,
+                                unpad_dim=0,
+                                padding_size=pad_size,
+                            )
+                            if return_topk_indices:
+                                topk_indices_rmpad = gather_outputs_and_unpad(
+                                    topk_indices_rmpad,
+                                    gather_dim=0,
+                                    unpad_dim=0,
+                                    padding_size=pad_size,
+                                )
+                        if calculate_sum_pi_squared:
+                            sum_pi_squared_rmpad = gather_outputs_and_unpad(
+                                sum_pi_squared_rmpad, gather_dim=0, unpad_dim=0, padding_size=pad_size
+                            )
 
-                if is_mask_all_zero:
-                    log_probs = log_probs[:0]
+                    if is_mask_all_zero:
+                        log_probs = log_probs[:0]
+                        if calculate_entropy:
+                            entropy_rmpad = entropy_rmpad[:0]
+                        if compute_all_logps:
+                            all_logps_rmpad = all_logps_rmpad[:0]
+                        if use_topk:
+                            topk_logps_rmpad = topk_logps_rmpad[:0]
+                            if return_topk_indices:
+                                topk_indices_rmpad = topk_indices_rmpad[:0]
+
+                    # pad back to (bsz, seqlen)
                     if calculate_entropy:
-                        entropy_rmpad = entropy_rmpad[:0]
-
-                # pad back to (bsz, seqlen)
-                if calculate_entropy:
-                    full_entropy = pad_input(
-                        hidden_states=entropy_rmpad.unsqueeze(-1),
+                        full_entropy = pad_input(
+                            hidden_states=entropy_rmpad.unsqueeze(-1),
+                            indices=indices,
+                            batch=batch_size,
+                            seqlen=seqlen,
+                        )
+                    if calculate_sum_pi_squared:
+                        full_sum_pi_squared = pad_input(
+                            hidden_states=sum_pi_squared_rmpad.unsqueeze(-1),
+                            indices=indices,
+                            batch=batch_size,
+                            seqlen=seqlen,
+                        )
+                    if compute_all_logps:
+                        full_all_logps = pad_input(
+                            hidden_states=all_logps_rmpad,
+                            indices=indices,
+                            batch=batch_size,
+                            seqlen=seqlen,
+                        )
+                    if use_topk:
+                        full_topk_logps = pad_input(
+                            hidden_states=topk_logps_rmpad,
+                            indices=indices,
+                            batch=batch_size,
+                            seqlen=seqlen,
+                        )
+                        if return_topk_indices:
+                            full_topk_indices = pad_input(
+                                hidden_states=topk_indices_rmpad,
+                                indices=indices,
+                                batch=batch_size,
+                                seqlen=seqlen,
+                            )
+                    full_log_probs = pad_input(
+                        hidden_states=log_probs.unsqueeze(-1),
                         indices=indices,
                         batch=batch_size,
                         seqlen=seqlen,
                     )
-                if calculate_sum_pi_squared:
-                    full_sum_pi_squared = pad_input(
-                        hidden_states=sum_pi_squared_rmpad.unsqueeze(-1),
-                        indices=indices,
-                        batch=batch_size,
-                        seqlen=seqlen,
-                    )
-                full_log_probs = pad_input(
-                    hidden_states=log_probs.unsqueeze(-1),
-                    indices=indices,
-                    batch=batch_size,
-                    seqlen=seqlen,
-                )
 
-                # only return response part:
-                if calculate_entropy:
-                    entropy = full_entropy.squeeze(-1)[:, -response_length - 1 : -1]  # (bsz, response_length)
-                if calculate_sum_pi_squared:
-                    # (bsz, response_length)
-                    sum_pi_squared = full_sum_pi_squared.squeeze(-1)[:, -response_length - 1 : -1]
-                log_probs = full_log_probs.squeeze(-1)[:, -response_length - 1 : -1]  # (bsz, response_length)
-
-            else:  # not using rmpad and no ulysses sp
-                extra_args = {}
-                if self.use_fused_kernels:
-                    extra_args["temperature"] = temperature
-                    extra_args["return_dict"] = True
-
-                output = self.actor_module(
-                    input_ids=input_ids,
-                    attention_mask=attention_mask,
-                    position_ids=position_ids,
-                    **multi_modal_inputs,
-                    use_cache=False,
-                    **extra_args,
-                )  # prevent model thinks we are generating
-
-                if self.use_fused_kernels:
-                    log_probs = output.log_probs[:, -response_length - 1 : -1]
-                    entropy = output.entropy[:, -response_length - 1 : -1]  # (bsz, response_length)
-
-                else:
-                    logits = output.logits
-
-                    logits.div_(temperature)
-                    logits = logits[:, -response_length - 1 : -1, :]  # (bsz, response_length, vocab_size)
-                    log_probs = logprobs_from_logits(logits, micro_batch["responses"])
+                    # only return response part:
                     if calculate_entropy:
-                        if not self.config.entropy_checkpointing:
-                            entropy = verl_F.entropy_from_logits(logits)  # (bsz, response_length)
-                        else:
-                            entropy = torch.utils.checkpoint.checkpoint(verl_F.entropy_from_logits, logits)
-                    # Compute sum_pi_squared if requested (for optimal_token_baseline)
+                        entropy = full_entropy.squeeze(-1)[:, -response_length - 1 : -1]  # (bsz, response_length)
                     if calculate_sum_pi_squared:
-                        sum_pi_squared = (
-                            self.calculate_sum_pi_squared_from_logits(logits)
-                            if not sum_pi_squared_checkpointing
-                            else torch.utils.checkpoint.checkpoint(self.calculate_sum_pi_squared_from_logits, logits)
-                        )
+                        # (bsz, response_length)
+                        sum_pi_squared = full_sum_pi_squared.squeeze(-1)[:, -response_length - 1 : -1]
+                    log_probs = full_log_probs.squeeze(-1)[:, -response_length - 1 : -1]  # (bsz, response_length)
+                    if compute_all_logps:
+                        all_logps = full_all_logps[:, -response_length - 1 : -1, :]
+                    if use_topk:
+                        topk_logps = full_topk_logps[:, -response_length - 1 : -1, :]
+                        if return_topk_indices:
+                            topk_indices = full_topk_indices[:, -response_length - 1 : -1, :]
 
-            outputs = {"log_probs": log_probs}
-            if calculate_entropy:
-                outputs["entropys"] = entropy
-            if calculate_sum_pi_squared:
-                outputs["sum_pi_squared"] = sum_pi_squared
-            return outputs
+                else:  # not using rmpad and no ulysses sp
+                    extra_args = {}
+                    if self.use_fused_kernels:
+                        extra_args["temperature"] = temperature
+                        extra_args["return_dict"] = True
+
+                    output = model(
+                        input_ids=input_ids,
+                        attention_mask=attention_mask,
+                        position_ids=position_ids,
+                        **multi_modal_inputs,
+                        use_cache=False,
+                        **extra_args,
+                    )  # prevent model thinks we are generating
+
+                    if self.use_fused_kernels:
+                        log_probs = output.log_probs[:, -response_length - 1 : -1]
+                        entropy = output.entropy[:, -response_length - 1 : -1]  # (bsz, response_length)
+
+                    else:
+                        logits = output.logits
+
+                        logits.div_(temperature)
+                        logits = logits[:, -response_length - 1 : -1, :]  # (bsz, response_length, vocab_size)
+                        log_probs = logprobs_from_logits(logits, micro_batch["responses"])
+                        if compute_all_logps:
+                            all_logps = torch.log_softmax(logits, dim=-1)
+                        if use_topk:
+                            if topk_indices is None:
+                                topk = min(distill_topk, logits.size(-1))
+                                topk_logits, topk_indices = torch.topk(logits, topk, dim=-1)
+                            else:
+                                topk_logits = torch.gather(logits, dim=-1, index=topk_indices)
+                            logsumexp = torch.logsumexp(logits, dim=-1, keepdim=True)
+                            topk_logps = topk_logits - logsumexp
+                        if calculate_entropy:
+                            if not self.config.entropy_checkpointing:
+                                entropy = verl_F.entropy_from_logits(logits)  # (bsz, response_length)
+                            else:
+                                entropy = torch.utils.checkpoint.checkpoint(verl_F.entropy_from_logits, logits)
+                        # Compute sum_pi_squared if requested (for optimal_token_baseline)
+                        if calculate_sum_pi_squared:
+                            sum_pi_squared = (
+                                self.calculate_sum_pi_squared_from_logits(logits)
+                                if not sum_pi_squared_checkpointing
+                                else torch.utils.checkpoint.checkpoint(self.calculate_sum_pi_squared_from_logits, logits)
+                            )
+
+                outputs = {"log_probs": log_probs}
+                if calculate_entropy:
+                    outputs["entropys"] = entropy
+                if calculate_sum_pi_squared:
+                    outputs["sum_pi_squared"] = sum_pi_squared
+                if compute_all_logps:
+                    outputs["all_logps"] = all_logps
+                if use_topk:
+                    outputs["topk_logps"] = topk_logps
+                    if return_topk_indices:
+                        outputs["topk_indices"] = topk_indices
+                return outputs
 
     def _optimizer_step(self):
         assert self.config.grad_clip is not None
@@ -512,6 +683,22 @@ class DataParallelPPOActor(BasePPOActor):
 
         temperature = data.meta_info["temperature"]  # temperature must be in the data.meta_info to avoid silent error
         pad_token_id = data.meta_info.get("pad_token_id", 0)
+        loss_mode = self.config.policy_loss.get("loss_mode", "vanilla")
+
+        # SDPO self-distillation: requires teacher-conditioned inputs + the per-token round mask
+        # (built in the trainer, see ray_trainer / itpd_sdpo wiring). Ported from lasgroup/SDPO.
+        self_distillation_enabled = loss_mode == "sdpo"
+        self_distillation_cfg = getattr(self.config, "self_distillation", None)
+        if self_distillation_enabled:
+            self_distillation_required_keys = {
+                "teacher_input_ids",
+                "teacher_attention_mask",
+                "teacher_position_ids",
+                "self_distillation_mask",
+            }
+            assert self_distillation_required_keys.issubset(set(data.batch.keys())), (
+                f"Missing required keys: {self_distillation_required_keys - set(data.batch.keys())}"
+            )
 
         select_keys = [
             "responses",
@@ -526,6 +713,8 @@ class DataParallelPPOActor(BasePPOActor):
             select_keys.append("prompts")
         if self.config.use_kl_loss:
             select_keys.append("ref_log_prob")
+        if self_distillation_enabled:
+            select_keys.extend(list(self_distillation_required_keys))
         # Include pre-computed IS weights if present in batch
         # Weights are computed centrally in trainer and added to batch when algorithm.rollout_is=True
         if "rollout_is_weights" in data.batch.keys():
@@ -578,18 +767,48 @@ class DataParallelPPOActor(BasePPOActor):
                     loss_agg_mode = self.config.loss_agg_mode
 
                     calculate_entropy = self.config.calculate_entropy or (entropy_coeff != 0)
+                    self_distillation_mask = (
+                        model_inputs.get("self_distillation_mask") if self_distillation_enabled else None
+                    )
+                    if self_distillation_enabled:
+                        assert not has_multi_modal_inputs, "Multi-modal inputs are not supported for distillation"
 
                     if self.config.use_dynamic_bsz:
                         loss_scale_factor = response_mask.shape[0] / self.config.ppo_mini_batch_size
                     else:
                         loss_scale_factor = 1 / self.gradient_accumulation
 
+                    # SDPO: request full-logit or top-k distributions from the student forward pass.
+                    return_all_logps = False
+                    distill_topk = None
+                    if self_distillation_enabled:
+                        teacher_regularization = self_distillation_cfg.get("teacher_regularization", "ema")
+                        if teacher_regularization == "trust-region" and self.use_fused_kernels:
+                            raise ValueError(
+                                "trust-region teacher requires disabling fused kernels to access logits."
+                            )
+                        return_all_logps = (
+                            self_distillation_cfg.full_logit_distillation and not self_distillation_cfg.distillation_topk
+                        )
+                        distill_topk = (
+                            self_distillation_cfg.distillation_topk
+                            if self_distillation_cfg.full_logit_distillation
+                            else None
+                        )
+
                     # all return: (bsz, response_length)
                     outputs = self._forward_micro_batch(
-                        model_inputs, temperature=temperature, calculate_entropy=calculate_entropy
+                        model_inputs,
+                        temperature=temperature,
+                        calculate_entropy=calculate_entropy,
+                        return_all_logps=return_all_logps,
+                        distill_topk=distill_topk,
                     )
                     log_prob = outputs["log_probs"]
                     entropy = outputs["entropys"] if calculate_entropy else None
+                    student_all_logps = outputs.get("all_logps") if return_all_logps else None
+                    student_topk_logps = outputs.get("topk_logps") if distill_topk else None
+                    student_topk_indices = outputs.get("topk_indices") if distill_topk else None
 
                     # for fully_async_policy
                     if hasattr(self.config, "use_rollout_log_probs") and self.config.use_rollout_log_probs:
@@ -607,21 +826,70 @@ class DataParallelPPOActor(BasePPOActor):
                     # Weights are computed centrally in trainer and added when algorithm.rollout_is=True
                     rollout_is_weights = model_inputs.get("rollout_is_weights", None)
 
-                    # gpg -> verl.trainer.ppo.core_algos.compute_policy_loss_gpg
-                    # clip_cov -> verl.trainer.ppo.core_algos.compute_policy_loss_clip_cov
-                    policy_loss_fn = get_policy_loss_fn(loss_mode)
+                    if self_distillation_enabled:
+                        # Teacher forward pass over the same response tokens but with the
+                        # feedback-conditioned context (teacher_input_ids). Under no_grad => the
+                        # ema teacher is detached by architecture (see compute_self_distillation_loss).
+                        teacher_inputs = {
+                            "responses": model_inputs["responses"],
+                            "input_ids": model_inputs["teacher_input_ids"],
+                            "attention_mask": model_inputs["teacher_attention_mask"],
+                            "position_ids": model_inputs["teacher_position_ids"],
+                        }
+                        teacher_model = self.teacher_module or self.actor_module
+                        if teacher_regularization == "trust-region" and (
+                            self.teacher_module is None or self.teacher_module is self.actor_module
+                        ):
+                            raise ValueError(
+                                "trust-region teacher requires a separate teacher_module in the actor worker."
+                            )
+                        with torch.no_grad():
+                            teacher_outputs = self._forward_micro_batch(
+                                teacher_inputs,
+                                temperature=temperature,
+                                calculate_entropy=False,
+                                return_all_logps=return_all_logps,
+                                distill_topk=distill_topk,
+                                topk_indices=student_topk_indices,
+                                module=teacher_model,
+                            )
+                        teacher_log_prob = teacher_outputs["log_probs"]
+                        teacher_all_logps = teacher_outputs.get("all_logps") if return_all_logps else None
+                        teacher_topk_logps = teacher_outputs.get("topk_logps") if distill_topk else None
+                        pg_loss, pg_metrics = compute_self_distillation_loss(
+                            student_log_probs=log_prob,
+                            teacher_log_probs=teacher_log_prob,
+                            response_mask=response_mask,
+                            self_distillation_config=self_distillation_cfg,
+                            old_log_probs=old_log_prob,
+                            student_all_log_probs=student_all_logps,
+                            teacher_all_log_probs=teacher_all_logps,
+                            student_topk_log_probs=student_topk_logps,
+                            teacher_topk_log_probs=teacher_topk_logps,
+                            self_distillation_mask=self_distillation_mask,
+                            loss_agg_mode=loss_agg_mode,
+                            rollout_is_weights=rollout_is_weights,
+                        )
+                        pg_metrics["self_distillation/empty_target_batch"] = (
+                            self_distillation_mask.sum().item() == 0
+                        )
+                        micro_batch_metrics.update(pg_metrics)
+                    else:
+                        # gpg -> verl.trainer.ppo.core_algos.compute_policy_loss_gpg
+                        # clip_cov -> verl.trainer.ppo.core_algos.compute_policy_loss_clip_cov
+                        policy_loss_fn = get_policy_loss_fn(loss_mode)
 
-                    # Compute policy loss (any function is expected to return 2 values)
-                    pg_loss, pg_metrics = policy_loss_fn(
-                        old_log_prob=old_log_prob,
-                        log_prob=log_prob,
-                        advantages=advantages,
-                        response_mask=response_mask,
-                        loss_agg_mode=loss_agg_mode,
-                        config=self.config,
-                        rollout_is_weights=rollout_is_weights,
-                    )
-                    micro_batch_metrics.update(pg_metrics)
+                        # Compute policy loss (any function is expected to return 2 values)
+                        pg_loss, pg_metrics = policy_loss_fn(
+                            old_log_prob=old_log_prob,
+                            log_prob=log_prob,
+                            advantages=advantages,
+                            response_mask=response_mask,
+                            loss_agg_mode=loss_agg_mode,
+                            config=self.config,
+                            rollout_is_weights=rollout_is_weights,
+                        )
+                        micro_batch_metrics.update(pg_metrics)
 
                     # Skip if using bypass_mode loss (metrics already computed in pg_metrics)
                     rollout_log_prob = model_inputs.get("rollout_log_probs", None)
@@ -673,4 +941,7 @@ class DataParallelPPOActor(BasePPOActor):
                 mini_batch_metrics = {"actor/grad_norm": grad_norm.detach().item()}
                 append_to_dict(metrics, mini_batch_metrics)
         self.actor_optimizer.zero_grad()
+        # EMA-update the SDPO self-teacher after the optimizer steps (no-op unless loss_mode=="sdpo"
+        # and teacher_regularization=="ema").
+        self._update_teacher()
         return metrics
