@@ -36,6 +36,7 @@ class ItAll144Interaction(BaseInteraction):
         max_rounds: int = 20,
         action_a_token: str = "A",
         action_b_token: str = "B",
+        action_a_first: bool = True,
         payoffs: Optional[dict] = None,
         opp_payoffs: Optional[dict] = None,
         **kwargs,
@@ -54,6 +55,7 @@ class ItAll144Interaction(BaseInteraction):
             "max_rounds": max_rounds,
             "tok_a": action_a_token,
             "tok_b": action_b_token,
+            "action_a_first": action_a_first,
             "payoffs": _payoffs,
             "opp_payoffs": _opp_payoffs,
             "agent_c": agent_c,
@@ -158,6 +160,8 @@ class ItAll144Interaction(BaseInteraction):
 
         agent_tok = (tok_a if agent_canonical == "A" else tok_b) if agent_canonical else "?"
         opp_tok = tok_a if opp_canonical == "A" else tok_b
+        action_a_first = state["action_a_first"]
+        opt1, opt2 = (tok_a, tok_b) if action_a_first else (tok_b, tok_a)
 
         if should_terminate:
             feedback = (
@@ -170,7 +174,7 @@ class ItAll144Interaction(BaseInteraction):
                 f"Round {round_num} result: You chose {agent_tok}, "
                 f"opponent chose {opp_tok}. "
                 f"Your payoff this round: {round_payoff:.1f}.\n\n"
-                f"Round {round_num + 1}: Choose {tok_a} or {tok_b}."
+                f"Round {round_num + 1}: Choose {opt1} or {opt2}."
             )
 
         meta = {

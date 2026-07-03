@@ -54,6 +54,11 @@ Run `source scripts/activate.sh` after every SSH session. It exports secrets and
 5. Run training
 6. Transfer logs locally via `runpodctl send <file>` / `runpodctl receive <passphrase>`
 
+> **Before launching any training run:** always explicitly tell the user which base model
+> is being used (check `actor_rollout_ref.model.path` in the run script) and confirm it
+> matches the intended experiment. Previous GRPO runs used `Qwen/Qwen3-4B`; SFT used
+> `Qwen/Qwen3.5-4B` — easy to mix up.
+
 ### Repo notes
 - This is a **private standalone repo** (not a GitHub fork — GitHub doesn't allow private forks of public repos)
 - `upstream` remote points at verl for pulling in framework updates:

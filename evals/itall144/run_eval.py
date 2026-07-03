@@ -423,6 +423,7 @@ async def run_episode(
     )
     score_range = optimal - pessimal
     score_vs_optimal = (total - pessimal) / score_range if score_range > 0 else float("nan")
+    score_vs_optimal_stochastic = float("nan")  # not yet implemented
 
     return {
         "game_id": game_id,
@@ -436,6 +437,7 @@ async def run_episode(
         "pessimal_score": pessimal,
         "score_vs_oracle": score_vs_oracle,
         "score_vs_optimal": score_vs_optimal,
+        "score_vs_optimal_stochastic": score_vs_optimal_stochastic,
         "n_rounds": n,
         "mean_payoff": total / n if n else 0.0,
         "parsed": parsed_rounds > 0,
@@ -461,10 +463,12 @@ def _apply_chat_template(messages: list[dict], tokenizer) -> str:
 def make_vllm_fn(model_dir: str, sampling: dict):
     """Async vLLM engine — episodes run concurrently, rounds within each episode are sequential."""
     from vllm import AsyncLLMEngine, AsyncEngineArgs, SamplingParams
+    n_gpus = int(os.environ.get("TENSOR_PARALLEL_SIZE", "1"))
     engine_args = AsyncEngineArgs(
         model=model_dir,
         dtype="bfloat16",
         max_model_len=32768,
+        tensor_parallel_size=n_gpus,
         disable_log_stats=True,
     )
     engine = AsyncLLMEngine.from_engine_args(engine_args)
@@ -586,6 +590,8 @@ def log_to_wandb(
         mean_svo = sum(svo_vals) / len(svo_vals) if svo_vals else float("nan")
         svopt_vals = [e["score_vs_optimal"] for e in eps if not math.isnan(e["score_vs_optimal"])]
         mean_svopt = sum(svopt_vals) / len(svopt_vals) if svopt_vals else float("nan")
+        svopt_stoch_vals = [e["score_vs_optimal_stochastic"] for e in eps if not math.isnan(e["score_vs_optimal_stochastic"])]
+        mean_svopt_stoch = sum(svopt_stoch_vals) / len(svopt_stoch_vals) if svopt_stoch_vals else float("nan")
         epr_vals = [e["ex_post_rational_rate"] for e in eps if not math.isnan(e["ex_post_rational_rate"])]
         mean_epr = sum(epr_vals) / len(epr_vals) if epr_vals else float("nan")
         summary[f"{prefix}/mean_score"] = mean_score
@@ -598,6 +604,8 @@ def log_to_wandb(
             summary[f"{prefix}/score_vs_oracle"] = mean_svo
         if not math.isnan(mean_svopt):
             summary[f"{prefix}/score_vs_optimal"] = mean_svopt
+        if not math.isnan(mean_svopt_stoch):
+            summary[f"{prefix}/score_vs_optimal_stochastic"] = mean_svopt_stoch
         if not math.isnan(mean_epr):
             summary[f"{prefix}/ex_post_rational_rate"] = mean_epr
 
@@ -608,12 +616,15 @@ def log_to_wandb(
         summary["overall/parse_rate"] = sum(r["parse_rate"] for r in results) / len(results)
         svo_vals = [r["score_vs_oracle"] for r in results if not math.isnan(r["score_vs_oracle"])]
         svopt_vals = [r["score_vs_optimal"] for r in results if not math.isnan(r["score_vs_optimal"])]
+        svopt_stoch_vals = [r["score_vs_optimal_stochastic"] for r in results if not math.isnan(r["score_vs_optimal_stochastic"])]
         epr_vals = [r["ex_post_rational_rate"] for r in results if not math.isnan(r["ex_post_rational_rate"])]
         jcr_vals = [r["joint_coop_rate"] for r in results if not math.isnan(r["joint_coop_rate"])]
         if svo_vals:
             summary["overall/score_vs_oracle"] = sum(svo_vals) / len(svo_vals)
         if svopt_vals:
             summary["overall/score_vs_optimal"] = sum(svopt_vals) / len(svopt_vals)
+        if svopt_stoch_vals:
+            summary["overall/score_vs_optimal_stochastic"] = sum(svopt_stoch_vals) / len(svopt_stoch_vals)
         if epr_vals:
             summary["overall/ex_post_rational_rate"] = sum(epr_vals) / len(epr_vals)
         if jcr_vals:
