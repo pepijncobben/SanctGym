@@ -129,6 +129,11 @@ class SelfDistillationConfig(BaseConfig):
         feedback_template (str): Template for formatting feedback section. Uses {feedback_raw} placeholder.
         include_environment_feedback (bool): Whether to include environment feedback in reprompting for wrong attempts.
         environment_feedback_only_without_solution (bool): If True, only use feedback when no solution is available (ignore feedback when solution exists).
+        masked_opening_rounds (int): ItPdSdpo-specific — number of leading agent-turn "rounds"
+            (contiguous runs of response_mask==1) whose tokens are excluded from the SDPO loss,
+            because the teacher's feedback log leaks opponent behavior the student could not have
+            known that early. Not part of the reference SDPO config. See
+            verl.utils.reward_score.itpd_sdpo_feedback.
     """
 
     full_logit_distillation: bool = True
@@ -148,6 +153,7 @@ class SelfDistillationConfig(BaseConfig):
     feedback_template: str = "\nThe following is feedback from your unsuccessful earlier attempt:\n\n{feedback_raw}\n\n"
     include_environment_feedback: bool = False
     environment_feedback_only_without_solution: bool = False
+    masked_opening_rounds: int = 2
 
     def __post_init__(self):
         if not 0.0 <= self.alpha <= 1.0:

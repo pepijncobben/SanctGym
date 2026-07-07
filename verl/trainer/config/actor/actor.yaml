@@ -152,6 +152,11 @@ self_distillation:
 
     {feedback_raw}
 
+  # ItPdSdpo-specific: leading agent rounds excluded from the SDPO loss (opponent not yet
+  # identifiable). Not part of the reference SDPO config. Keep consistent with
+  # verl.utils.reward_score.itpd_sdpo_feedback.MASKED_OPENING_ROUNDS.
+  masked_opening_rounds: 2
+
 # Constant C in Dual-clip PPO; clips when advantage < 0 and ratio > C
 clip_ratio_c: 3.0
 
