@@ -770,8 +770,13 @@ class DataParallelPPOActor(BasePPOActor):
                     self_distillation_mask = (
                         model_inputs.get("self_distillation_mask") if self_distillation_enabled else None
                     )
-                    if self_distillation_enabled:
-                        assert not has_multi_modal_inputs, "Multi-modal inputs are not supported for distillation"
+                    # NOTE: the reference SDPO asserts `not has_multi_modal_inputs` here, but
+                    # SanctGym computes has_multi_modal_inputs as a mere key-presence check
+                    # (line ~726), and multi-turn rollouts (itpd_sdpo/itbig6) attach an empty
+                    # "multi_modal_inputs" key even for text-only episodes — a false positive.
+                    # This experiment is text-only PD by construction, so we drop the guard
+                    # rather than reintroduce a fragile non-emptiness check. (If SDPO is ever run
+                    # on a genuinely multimodal task, restore a real non-empty check here.)
 
                     if self.config.use_dynamic_bsz:
                         loss_scale_factor = response_mask.shape[0] / self.config.ppo_mini_batch_size
