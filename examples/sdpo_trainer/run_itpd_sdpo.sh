@@ -45,6 +45,10 @@ DELTA="${DELTA:-0.8}"            # per-round continuation probability (lower = s
 MAX_ROUNDS="${MAX_ROUNDS:-20}"   # hard cap on rounds per episode
 ROWS_PER_OPPONENT_TRAIN="${ROWS_PER_OPPONENT_TRAIN:-200}"
 ROWS_PER_OPPONENT_VAL="${ROWS_PER_OPPONENT_VAL:-40}"
+# vLLM CUDA-graph capture crashes during warmup for Qwen3.5's hybrid/multimodal LoRA path;
+# set ENFORCE_EAGER=True to skip cudagraph capture (slower rollout, but works). Needed for
+# Qwen3.5-4B; leave false for dense models like Qwen3-4B.
+ENFORCE_EAGER="${ENFORCE_EAGER:-False}"
 # ---------------------------------------------------------------------------
 
 # Auto-generate dataset (4 opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats)
@@ -124,6 +128,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.tensor_model_parallel_size=${TP_SIZE} \
     actor_rollout_ref.rollout.gpu_memory_utilization=0.7 \
     actor_rollout_ref.rollout.max_model_len=20480 \
+    actor_rollout_ref.rollout.enforce_eager=${ENFORCE_EAGER} \
     actor_rollout_ref.rollout.temperature=0.6 \
     actor_rollout_ref.rollout.top_p=0.95 \
     actor_rollout_ref.rollout.n=${ROLLOUT_N} \
