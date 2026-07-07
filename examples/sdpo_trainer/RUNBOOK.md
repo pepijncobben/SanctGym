@@ -88,6 +88,32 @@ MODEL_PATH=Qwen/Qwen3-4B N_STEPS=3 TRAIN_BATCH_SIZE=8 SAVE_FREQ=3 TEST_FREQ=3 \
 3. Ref/teacher colocation: SDPO forces `Role.ActorRolloutRef` (legacy path). Confirm
    `self.actor.teacher_module` is set (fsdp_workers wiring) and `_update_teacher` runs.
 
+**Milestone 2 RESULT (2026-07-07): PASSED.** On 2xA100, Qwen3-4B, tiny smoke config, 2 steps
+completed with sane SDPO metrics: `actor/grad_norm=0.19` (finite), `masked_token_fraction=0.81`,
+`fully_masked_episode_fraction=0.31`, `empty_target_batch=0.0`, val `parsed=1.0`. All three
+first-failure points above cleared. The mechanism is validated; efficacy (does it learn) still
+needs the precondition check + a longer run.
+
+## Real-run tuning (before scaling up)
+
+The launch script's *defaults* are already real-run values (`DELTA=0.8`, `MAX_ROUNDS=20`,
+`ROLLOUT_N=8`, `TRAIN_BATCH_SIZE=16`, 200 rows/opponent) — the tiny smoke numbers came only
+from env overrides. So a real run = the script with defaults + the pod's GPU count. Do NOT
+pass the smoke `MAX_ROUNDS`/`DELTA`/`ROLLOUT_N`/`ROWS_*` overrides.
+
+**Masking tradeoff to watch:** rounds 1-2 are always masked, and with `DELTA=0.8` ~36% of
+episodes are < 3 rounds (fully masked, contribute nothing to SDPO). The smoke run's
+`masked_token_fraction=0.81` was inflated by `MAX_ROUNDS=6`; at defaults it should drop. If
+`fully_masked_episode_fraction` is still high on a real run, raise `DELTA` (e.g. 0.85-0.9) so
+episodes run longer and more rounds survive the opening mask. Watch `self_distillation/*` and
+`critic/score/mean` (should climb if it's learning).
+
+Precondition check (now batched for speed — plays all episodes in lockstep, ~1 batched call
+per round instead of one call per round-per-episode):
+```bash
+python3 evals/itpd_sdpo/precondition_check.py --backend vllm --model_dir Qwen/Qwen3-4B --n_per_opponent 10
+```
+
 ## Milestone 3 — Qwen3.5-4B swap
 
 **First**, a standalone sanity check (Qwen3.5 is a hybrid Gated DeltaNet + Gated Attention

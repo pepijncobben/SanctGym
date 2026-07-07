@@ -50,99 +50,140 @@ from verl.interactions.itpd_sdpo_interaction import ItPdSdpoInteraction  # noqa:
 from verl.utils.reward_score.itpd_sdpo_feedback import format_feedback_log  # noqa: E402
 
 
-async def _play_episode(interaction, ik, initial_prompt, infer_fn, extra_context=None):
-    """Play one episode. Returns (total_payoff, history, payoff_history)."""
-    instance_id = await interaction.start_interaction(**ik)
-    prompt = initial_prompt if extra_context is None else f"{initial_prompt}\n\n{extra_context}"
-    messages = [{"role": "user", "content": prompt}]
+class _EpisodeState:
+    """Mutable state for one in-flight episode, advanced one round per lockstep tick."""
 
-    total = 0.0
-    final_meta = {}
-    while True:
-        response = await infer_fn(messages)
-        messages.append({"role": "assistant", "content": response})
-        should_terminate, feedback, payoff, meta = await interaction.generate_response(
-            instance_id, messages
-        )
-        total += payoff
-        final_meta = meta
-        if should_terminate:
-            break
-        messages.append({"role": "user", "content": feedback})
+    def __init__(self, instance_id, ik, prompt):
+        self.instance_id = instance_id
+        self.ik = ik
+        self.messages = [{"role": "user", "content": prompt}]
+        self.total = 0.0
+        self.final_meta = {}
+        self.done = False
 
-    payoff_history = final_meta.get("payoff_history", [])
-    agent_moves = final_meta.get("agent_moves", [])
-    opponent_moves = final_meta.get("opponent_moves", [])
+
+async def _play_episodes_batched(interaction, states, batch_infer_fn):
+    """Advance a set of episodes in lockstep, batching the per-round generations.
+
+    Instead of playing episodes one at a time (N*R sequential model calls), we play them
+    concurrently: each tick collects the message-list of every still-active episode into one
+    batched generation call, then advances each episode one round. This turns ~N*R calls into
+    ~R batched calls, which the inference engine parallelizes.
+    """
+    for st in states:
+        await interaction.start_interaction(**st.ik)
+
+    active = list(states)
+    while active:
+        batch_messages = [st.messages for st in active]
+        responses = await batch_infer_fn(batch_messages)
+        next_active = []
+        for st, response in zip(active, responses):
+            st.messages.append({"role": "assistant", "content": response})
+            should_terminate, feedback, payoff, meta = await interaction.generate_response(
+                st.instance_id, st.messages
+            )
+            st.total += payoff
+            st.final_meta = meta
+            if should_terminate:
+                st.done = True
+            else:
+                st.messages.append({"role": "user", "content": feedback})
+                next_active.append(st)
+        active = next_active
+
+    for st in states:
+        await interaction.finalize_interaction(st.instance_id)
+
+
+def _transcript(state):
+    payoff_history = state.final_meta.get("payoff_history", [])
+    agent_moves = state.final_meta.get("agent_moves", [])
+    opponent_moves = state.final_meta.get("opponent_moves", [])
     history = list(zip(agent_moves, opponent_moves))
-    await interaction.finalize_interaction(instance_id)
-    return total, history, payoff_history
+    return state.total, history, payoff_history
 
 
-async def run_check(rows, infer_fn):
+async def run_check(rows, batch_infer_fn):
     interaction = ItPdSdpoInteraction(config={})
-    results = []
+
+    # STUDENT pass: play all episodes in lockstep.
+    student_states = []
     for row in rows:
         ik = dict(row["extra_info"]["interaction_kwargs"])
-        # Use a stable instance_id per row so student and teacher face the SAME opponent draws.
         base_id = f"precond-{row['extra_info']['index']}"
-        initial_prompt = row["prompt"][0]["content"]
+        prompt = row["prompt"][0]["content"]
+        student_states.append(_EpisodeState(f"{base_id}-student", dict(ik, instance_id=f"{base_id}-student"), prompt))
+    await _play_episodes_batched(interaction, student_states, batch_infer_fn)
 
-        # STUDENT pass
-        ik_student = dict(ik, instance_id=f"{base_id}-student")
-        s_total, s_history, s_payoffs = await _play_episode(
-            interaction, ik_student, initial_prompt, infer_fn
-        )
-
-        # Build feedback f from the student's transcript
+    # Build feedback f per episode, then run the TEACHER pass (same episode + f) in lockstep.
+    teacher_states = []
+    meta_by_idx = {}
+    for row, s_state in zip(rows, student_states):
+        s_total, s_history, s_payoffs = _transcript(s_state)
         if not s_payoffs:
             continue
+        ik = dict(row["extra_info"]["interaction_kwargs"])
+        base_id = f"precond-{row['extra_info']['index']}"
         feedback = format_feedback_log(s_history, s_payoffs)
+        prompt = f"{row['prompt'][0]['content']}\n\n{feedback}"
+        t_state = _EpisodeState(f"{base_id}-teacher", dict(ik, instance_id=f"{base_id}-teacher"), prompt)
+        teacher_states.append(t_state)
+        meta_by_idx[t_state.instance_id] = (ik["opponent"], s_total, len(s_payoffs))
+    await _play_episodes_batched(interaction, teacher_states, batch_infer_fn)
 
-        # TEACHER pass: same episode + f in context
-        ik_teacher = dict(ik, instance_id=f"{base_id}-teacher")
-        t_total, _, _ = await _play_episode(
-            interaction, ik_teacher, initial_prompt, infer_fn, extra_context=feedback
-        )
-
+    results = []
+    for t_state in teacher_states:
+        opponent, s_total, n_rounds = meta_by_idx[t_state.instance_id]
+        t_total = t_state.total
         results.append(
             {
-                "opponent": ik["opponent"],
+                "opponent": opponent,
                 "student_payoff": s_total,
                 "teacher_payoff": t_total,
                 "delta": t_total - s_total,
-                "n_rounds": len(s_payoffs),
+                "n_rounds": n_rounds,
             }
         )
     return results
 
 
-def _make_vllm_infer_fn(model_dir, temperature, max_tokens):
+def _make_vllm_batch_infer_fn(model_dir, temperature, max_tokens):
     from vllm import LLM, SamplingParams
 
     llm = LLM(model=model_dir, trust_remote_code=True)
     tok = llm.get_tokenizer()
     sp = SamplingParams(temperature=temperature, max_tokens=max_tokens, top_p=0.95)
 
-    async def infer_fn(messages):
-        prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        out = llm.generate([prompt], sp)
-        return out[0].outputs[0].text
+    async def batch_infer_fn(batch_messages):
+        prompts = [
+            tok.apply_chat_template(m, tokenize=False, add_generation_prompt=True)
+            for m in batch_messages
+        ]
+        outs = llm.generate(prompts, sp)  # vLLM batches internally
+        return [o.outputs[0].text for o in outs]
 
-    return infer_fn
+    return batch_infer_fn
 
 
-def _make_ollama_infer_fn(model_name, temperature, max_tokens):
+def _make_ollama_batch_infer_fn(model_name, temperature, max_tokens):
     import ollama
 
-    async def infer_fn(messages):
-        resp = ollama.chat(
-            model=model_name,
-            messages=messages,
-            options={"temperature": temperature, "num_predict": max_tokens},
-        )
-        return resp["message"]["content"]
+    # Ollama has no batch API; issue requests concurrently to overlap latency.
+    async def batch_infer_fn(batch_messages):
+        import asyncio as _asyncio
 
-    return infer_fn
+        def _one(m):
+            resp = ollama.chat(
+                model=model_name,
+                messages=m,
+                options={"temperature": temperature, "num_predict": max_tokens},
+            )
+            return resp["message"]["content"]
+
+        return await _asyncio.gather(*[_asyncio.to_thread(_one, m) for m in batch_messages])
+
+    return batch_infer_fn
 
 
 def main():
@@ -168,12 +209,12 @@ def main():
 
     if args.backend == "vllm":
         assert args.model_dir, "--model_dir required for vllm backend"
-        infer_fn = _make_vllm_infer_fn(args.model_dir, args.temperature, args.max_tokens)
+        batch_infer_fn = _make_vllm_batch_infer_fn(args.model_dir, args.temperature, args.max_tokens)
     else:
         assert args.ollama, "--ollama required for ollama backend"
-        infer_fn = _make_ollama_infer_fn(args.ollama, args.temperature, args.max_tokens)
+        batch_infer_fn = _make_ollama_batch_infer_fn(args.ollama, args.temperature, args.max_tokens)
 
-    results = asyncio.run(run_check(rows, infer_fn))
+    results = asyncio.run(run_check(rows, batch_infer_fn))
 
     # Summarize
     n = len(results)
