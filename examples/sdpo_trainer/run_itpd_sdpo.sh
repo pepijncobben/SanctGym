@@ -108,7 +108,6 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.use_kl_loss=False \
     actor_rollout_ref.actor.entropy_coeff=0 \
     actor_rollout_ref.actor.ppo_max_token_len_per_gpu=28672 \
-    actor_rollout_ref.actor.ppo_infer_max_token_len_per_gpu=28672 \
     actor_rollout_ref.ref.log_prob_max_token_len_per_gpu=28672 \
     actor_rollout_ref.actor.policy_loss.loss_mode=sdpo \
     actor_rollout_ref.actor.self_distillation.full_logit_distillation=True \
