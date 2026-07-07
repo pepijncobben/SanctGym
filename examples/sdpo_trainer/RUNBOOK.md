@@ -125,11 +125,29 @@ python3 -c "from transformers import AutoModelForCausalLM; \
 python3 -c "from vllm import LLM; LLM(model='Qwen/Qwen3.5-4B', trust_remote_code=True); print('vLLM load OK')"
 ```
 
-If both load, run the full training (default MODEL_PATH is already Qwen/Qwen3.5-4B):
+If both load, first do a **tiny SDPO smoke run on Qwen3.5-4B** (same shrink knobs as the
+Milestone-2 smoke, but the new model) to confirm the hybrid arch trains under FSDP2 + the SDPO
+teacher forward, before committing to a full run:
+
+```bash
+MODEL_PATH=Qwen/Qwen3.5-4B \
+N_GPUS=2 TP_SIZE=1 ROLLOUT_N=2 TRAIN_BATCH_SIZE=8 \
+MAX_ROUNDS=6 DELTA=0.6 ROWS_PER_OPPONENT_TRAIN=8 ROWS_PER_OPPONENT_VAL=4 \
+N_STEPS=2 SAVE_FREQ=2 TEST_FREQ=2 \
+    bash examples/sdpo_trainer/run_itpd_sdpo.sh
+```
+
+**TP_SIZE caveat:** Qwen3-4B has 14 attention heads (valid TP: 1/2/7/14). Verify Qwen3.5-4B's
+head count before using TP_SIZE=2 — if it differs, an incompatible TP size crashes vLLM. TP_SIZE=1
+is always safe. On >2 GPUs, size N_GPUS/TP_SIZE so rollout + actor+ref fit.
+
+If that passes, run the full training (default MODEL_PATH is already Qwen/Qwen3.5-4B, defaults
+are real-run values — see "Real-run tuning" above):
 
 ```bash
 export HF_REPO=<HF_USERNAME>/sanctgym-itpd-sdpo
-bash examples/sdpo_trainer/run_itpd_sdpo.sh
+N_GPUS=<pod gpu count> TP_SIZE=<valid for the model> \
+    bash examples/sdpo_trainer/run_itpd_sdpo.sh
 ```
 
 ## Config knobs (in run_itpd_sdpo.sh)
