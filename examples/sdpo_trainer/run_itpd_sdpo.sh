@@ -158,7 +158,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.enforce_eager=${ENFORCE_EAGER} \
     actor_rollout_ref.rollout.temperature=${TEMPERATURE} \
     actor_rollout_ref.rollout.top_p=${TOP_P} \
-    actor_rollout_ref.rollout.repetition_penalty=${REPETITION_PENALTY} \
+    +actor_rollout_ref.rollout.repetition_penalty=${REPETITION_PENALTY} \
     actor_rollout_ref.rollout.n=${ROLLOUT_N} \
     actor_rollout_ref.rollout.calculate_log_probs=True \
     actor_rollout_ref.rollout.load_format=safetensors \
