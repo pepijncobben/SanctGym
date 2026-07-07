@@ -10,6 +10,7 @@ math, config parsing, orchestration); the milestones below are the parts that ne
 ```bash
 apt update && apt install -y tmux && tmux
 cd ~ && git clone https://<PAT>@github.com/pepijncobben/SanctGym.git && cd SanctGym
+git checkout colomban-sdpo-itpd     # the SDPO branch — clone lands on default (dev), not this
 pip3 install --no-deps -e .
 source scripts/activate.sh          # exports WANDB_API_KEY / HF_TOKEN, uninstalls transformer-engine
 ```
@@ -18,14 +19,16 @@ source scripts/activate.sh          # exports WANDB_API_KEY / HF_TOKEN, uninstal
 
 We established that `use_legacy_worker_impl` controls only the *training worker*, not rollout
 (rollout always goes through `AgentLoopManager`), so multi-turn interaction should work on the
-legacy path. Confirm cheaply by running the existing itbig6 GRPO **with the legacy flag flipped**:
+legacy path. Confirm cheaply with the itbig6 **smoke** script (auto-sizes a tiny dataset to
+N_STEPS), with the legacy flag flipped to enable:
 
 ```bash
-python3 examples/data_preprocess/itbig6_dataset.py --local_save_dir ~/data/itbig6 \
-    --rows_per_combo_train 10 --rows_per_combo_val 5
-# edit run_qwen3-4b_itbig6_grpo.sh: use_legacy_worker_impl=disable -> enable, N_STEPS small
-N_STEPS=2 bash examples/grpo_trainer/run_qwen3-4b_itbig6_grpo.sh
+# edit examples/grpo_trainer/run_qwen3-4b_itbig6_smoke.sh line ~118:
+#   trainer.use_legacy_worker_impl=disable  ->  enable
+N_STEPS=2 bash examples/grpo_trainer/run_qwen3-4b_itbig6_smoke.sh
 ```
+
+Note: the *full* run_qwen3-4b_itbig6_grpo.sh does NOT read N_STEPS — use the smoke script here.
 
 **Watch:** rounds actually play (rollout logs show multi-turn), `val-aux/itbig6/parsed` > 0.
 **If it fails:** the whole legacy-path assumption is wrong — stop and reassess before SDPO.
@@ -44,21 +47,16 @@ python3 evals/itpd_sdpo/precondition_check.py \
 **PASS:** `mean delta (teacher-student) > 0`. **FAIL:** escalate feedback to Tier 2 (add a
 one-line description of the opponent's realized pattern to `format_feedback_log`) and re-run.
 
-## Milestone 1 — SDPO mechanism runs at all (single-turn, known-good model)
+## Milestone 1 — SDPO loss in isolation (OPTIONAL; only if Milestone 2 crashes in the loss)
 
-Smoke-test the ported SDPO machinery on the *existing single-turn `pd`* dataset with Qwen3-4B,
-before adding iterated-PD's multi-turn complexity. (This validates loss/teacher plumbing in
-isolation. It uses the reference cross-rollout mechanism, not the IPD feedback, so run it via a
-minimal sdpo override on the pd dataset — or skip straight to Milestone 2 if you'd rather test
-the real path first.)
-
-```bash
-python3 examples/data_preprocess/pd_dataset.py --local_save_dir ~/data/pd
-MODEL_PATH=Qwen/Qwen3-4B N_STEPS=2 TRAIN_BATCH_SIZE=8 SAVE_FREQ=2 \
-    bash examples/sdpo_trainer/run_itpd_sdpo.sh   # (point data.* at ~/data/pd for this milestone)
-```
-
-**Watch:** no crash in `update_policy` SDPO branch; `actor/grad_norm` finite; loss decreasing.
+Skip this by default and go straight to Milestone 2 (the real path). run_itpd_sdpo.sh hardcodes
+the itpd_sdpo data paths and enables multi_turn, so pointing it at the single-turn `pd` dataset
+requires script edits — not a clean one-command run. Its only purpose is to separate "does the
+SDPO teacher/loss plumbing run" from "does the multi-turn feedback wiring run". Come back here
+ONLY if Milestone 2 fails specifically inside `update_policy` / `compute_self_distillation_loss`,
+to confirm whether the loss itself or the IPD feedback wiring is at fault. Doing so means copying
+run_itpd_sdpo.sh, setting `data.train_files=~/data/pd/...`, `multi_turn.enable=False`, and
+removing the interaction_config_path.
 
 ## Milestone 2 — full itpd_sdpo pipeline (multi-turn, known-good model)
 
