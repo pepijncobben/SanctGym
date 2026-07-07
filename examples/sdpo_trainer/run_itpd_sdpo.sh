@@ -58,6 +58,12 @@ MAX_RESPONSE_LENGTH="${MAX_RESPONSE_LENGTH:-20480}"
 # set ENFORCE_EAGER=True to skip cudagraph capture (slower rollout, but works). Needed for
 # Qwen3.5-4B; leave false for dense models like Qwen3-4B.
 ENFORCE_EAGER="${ENFORCE_EAGER:-False}"
+# Remove-padding packs variable-length sequences without pad tokens (faster). Qwen3.5's Gated
+# DeltaNet torch-fallback kernel may not handle the packed layout (illegal memory access in
+# torch_chunk_gated_delta_rule); set USE_REMOVE_PADDING=False to feed standard padded batches.
+USE_REMOVE_PADDING="${USE_REMOVE_PADDING:-True}"
+# Gradient checkpointing trades compute for memory; also implicated in the DeltaNet crash stack.
+GRADIENT_CHECKPOINTING="${GRADIENT_CHECKPOINTING:-True}"
 # LoRA rank: 0 = full fine-tuning (default). LoRA on multimodal Qwen3.5 hits vLLM
 # weight-loading bugs (base_layer names on the vision tower), so full-FT is the reliable path
 # there. Set LORA_RANK=32 for LoRA on dense models like Qwen3-4B if you want it.
@@ -128,8 +134,8 @@ python3 -m verl.trainer.main_ppo \
     data.truncation='right' \
     data.shuffle=True \
     actor_rollout_ref.model.path="${MODEL_PATH}" \
-    actor_rollout_ref.model.use_remove_padding=True \
-    actor_rollout_ref.model.enable_gradient_checkpointing=True \
+    actor_rollout_ref.model.use_remove_padding=${USE_REMOVE_PADDING} \
+    actor_rollout_ref.model.enable_gradient_checkpointing=${GRADIENT_CHECKPOINTING} \
     actor_rollout_ref.model.lora_rank=${LORA_RANK} \
     actor_rollout_ref.model.lora_alpha=${LORA_ALPHA} \
     actor_rollout_ref.actor.strategy=fsdp2 \
