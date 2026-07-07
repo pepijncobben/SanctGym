@@ -37,6 +37,11 @@ import os
 import random
 import sys
 
+# vLLM v1 spins its engine up in a subprocess; if CUDA was already initialized in this process
+# (e.g. by an earlier torch import) a forked child can't re-init CUDA. Force spawn before any
+# CUDA/vLLM import. Must be set before torch touches the GPU.
+os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+
 # Make repo root importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
