@@ -49,6 +49,11 @@ ROWS_PER_OPPONENT_VAL="${ROWS_PER_OPPONENT_VAL:-40}"
 # set ENFORCE_EAGER=True to skip cudagraph capture (slower rollout, but works). Needed for
 # Qwen3.5-4B; leave false for dense models like Qwen3-4B.
 ENFORCE_EAGER="${ENFORCE_EAGER:-False}"
+# LoRA rank: 0 = full fine-tuning (default). LoRA on multimodal Qwen3.5 hits vLLM
+# weight-loading bugs (base_layer names on the vision tower), so full-FT is the reliable path
+# there. Set LORA_RANK=32 for LoRA on dense models like Qwen3-4B if you want it.
+LORA_RANK="${LORA_RANK:-0}"
+LORA_ALPHA="${LORA_ALPHA:-64}"
 # ---------------------------------------------------------------------------
 
 # Auto-generate dataset (4 opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats)
@@ -103,8 +108,8 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.model.path="${MODEL_PATH}" \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.model.enable_gradient_checkpointing=True \
-    actor_rollout_ref.model.lora_rank=32 \
-    actor_rollout_ref.model.lora_alpha=64 \
+    actor_rollout_ref.model.lora_rank=${LORA_RANK} \
+    actor_rollout_ref.model.lora_alpha=${LORA_ALPHA} \
     actor_rollout_ref.actor.strategy=fsdp2 \
     actor_rollout_ref.actor.optim.lr=1e-5 \
     actor_rollout_ref.actor.use_dynamic_bsz=True \
