@@ -61,6 +61,12 @@ LORA_ALPHA="${LORA_ALPHA:-64}"
 PARAM_OFFLOAD="${PARAM_OFFLOAD:-False}"
 OPTIMIZER_OFFLOAD="${OPTIMIZER_OFFLOAD:-False}"
 GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.7}"
+# Max tokens per micro-batch forward. This directly sizes the teacher's full-vocab logits
+# tensor (tokens x vocab), which is the OOM culprit for large-vocab models like Qwen3.5 with
+# full_logit_distillation. Lower it (e.g. 8192) to shrink that tensor. Must be >= the longest
+# sequence (prompt+response); for long-episode real runs it needs to be large (~28672), so
+# real runs need more GPUs or must accept the memory cost.
+MAX_TOKEN_LEN_PER_GPU="${MAX_TOKEN_LEN_PER_GPU:-28672}"
 # ---------------------------------------------------------------------------
 
 # Auto-generate dataset (4 opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats)
@@ -123,8 +129,8 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.ppo_mini_batch_size=${TRAIN_BATCH_SIZE} \
     actor_rollout_ref.actor.use_kl_loss=False \
     actor_rollout_ref.actor.entropy_coeff=0 \
-    actor_rollout_ref.actor.ppo_max_token_len_per_gpu=28672 \
-    actor_rollout_ref.ref.log_prob_max_token_len_per_gpu=28672 \
+    actor_rollout_ref.actor.ppo_max_token_len_per_gpu=${MAX_TOKEN_LEN_PER_GPU} \
+    actor_rollout_ref.ref.log_prob_max_token_len_per_gpu=${MAX_TOKEN_LEN_PER_GPU} \
     actor_rollout_ref.actor.policy_loss.loss_mode=sdpo \
     actor_rollout_ref.actor.self_distillation.full_logit_distillation=True \
     actor_rollout_ref.actor.self_distillation.distillation_topk=100 \
