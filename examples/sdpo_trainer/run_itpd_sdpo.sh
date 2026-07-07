@@ -45,6 +45,9 @@ DELTA="${DELTA:-0.8}"            # per-round continuation probability (lower = s
 MAX_ROUNDS="${MAX_ROUNDS:-20}"   # hard cap on rounds per episode
 ROWS_PER_OPPONENT_TRAIN="${ROWS_PER_OPPONENT_TRAIN:-200}"
 ROWS_PER_OPPONENT_VAL="${ROWS_PER_OPPONENT_VAL:-40}"
+# Max tokens generated per assistant turn. The dominant rollout cost is long chain-of-thought
+# per move; lowering this (e.g. 1024) hard-caps reasoning length for a much faster smoke test.
+MAX_RESPONSE_LENGTH="${MAX_RESPONSE_LENGTH:-20480}"
 # vLLM CUDA-graph capture crashes during warmup for Qwen3.5's hybrid/multimodal LoRA path;
 # set ENFORCE_EAGER=True to skip cudagraph capture (slower rollout, but works). Needed for
 # Qwen3.5-4B; leave false for dense models like Qwen3-4B.
@@ -113,7 +116,7 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${HOME}/data/itpd_sdpo/test.parquet" \
     data.train_batch_size=${TRAIN_BATCH_SIZE} \
     data.max_prompt_length=512 \
-    data.max_response_length=20480 \
+    data.max_response_length=${MAX_RESPONSE_LENGTH} \
     data.return_raw_chat=True \
     data.filter_overlong_prompts=True \
     data.truncation='right' \
