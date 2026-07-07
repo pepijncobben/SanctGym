@@ -542,6 +542,11 @@ def apply_fsdp2(model, fsdp_kwargs, config):
 
     if isinstance(fsdp_transformer_layer_cls_to_wrap, str):
         fsdp_transformer_layer_cls_to_wrap = [fsdp_transformer_layer_cls_to_wrap]
+    elif isinstance(fsdp_transformer_layer_cls_to_wrap, (set, tuple)):
+        # Hybrid architectures (e.g. Qwen3.5's Gated DeltaNet + Gated Attention) expose
+        # `_no_split_modules` as a set of multiple layer-class names; downstream indexing
+        # ([0]) needs a sequence, so normalize to a list.
+        fsdp_transformer_layer_cls_to_wrap = list(fsdp_transformer_layer_cls_to_wrap)
 
     assert len(fsdp_transformer_layer_cls_to_wrap) > 0 and fsdp_transformer_layer_cls_to_wrap[0] is not None
 
