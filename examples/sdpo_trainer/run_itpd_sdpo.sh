@@ -34,18 +34,26 @@ MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3.5-4B}"
 N_GPUS="${N_GPUS:-4}"
 TP_SIZE="${TP_SIZE:-2}"
 TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-16}"
+ROLLOUT_N="${ROLLOUT_N:-8}"      # rollouts per prompt; shrink for fast smoke tests
 N_STEPS="${N_STEPS:-}"           # if set, caps total_training_steps (smoke tests)
 LOG_VAL_GENERATIONS="${LOG_VAL_GENERATIONS:-30}"
 VAL_SAMPLES_PER_PROMPT="${VAL_SAMPLES_PER_PROMPT:-1}"
 SAVE_FREQ="${SAVE_FREQ:-50}"
 TEST_FREQ="${TEST_FREQ:-10}"
+# Episode-length / dataset knobs (shrink episodes for faster smoke rollout)
+DELTA="${DELTA:-0.8}"            # per-round continuation probability (lower = shorter episodes)
+MAX_ROUNDS="${MAX_ROUNDS:-20}"   # hard cap on rounds per episode
+ROWS_PER_OPPONENT_TRAIN="${ROWS_PER_OPPONENT_TRAIN:-200}"
+ROWS_PER_OPPONENT_VAL="${ROWS_PER_OPPONENT_VAL:-40}"
 # ---------------------------------------------------------------------------
 
 # Auto-generate dataset (4 opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats)
 python3 examples/data_preprocess/itpd_sdpo_dataset.py \
     --local_save_dir "${HOME}/data/itpd_sdpo" \
-    --rows_per_opponent_train 200 \
-    --rows_per_opponent_val 40
+    --rows_per_opponent_train "${ROWS_PER_OPPONENT_TRAIN}" \
+    --rows_per_opponent_val "${ROWS_PER_OPPONENT_VAL}" \
+    --delta "${DELTA}" \
+    --max_rounds "${MAX_ROUNDS}"
 
 TIMESTAMP=$(date +%Y%m%d.%H%M%S)
 project_name=itpd_sdpo
@@ -119,7 +127,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.max_model_len=20480 \
     actor_rollout_ref.rollout.temperature=0.6 \
     actor_rollout_ref.rollout.top_p=0.95 \
-    actor_rollout_ref.rollout.n=8 \
+    actor_rollout_ref.rollout.n=${ROLLOUT_N} \
     actor_rollout_ref.rollout.calculate_log_probs=True \
     actor_rollout_ref.rollout.load_format=safetensors \
     actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=True \
