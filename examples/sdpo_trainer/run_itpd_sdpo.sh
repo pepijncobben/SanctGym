@@ -34,6 +34,12 @@ MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3.5-4B}"
 N_GPUS="${N_GPUS:-4}"
 TP_SIZE="${TP_SIZE:-2}"
 TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-16}"
+# Sampling. TEMPERATURE/TOP_P control diversity. REPETITION_PENALTY > 1.0 discourages the model
+# from looping/repeating itself (Qwen reasoning models tend to ramble "wait... wait..."); 1.05-1.15
+# is a good range. 1.0 = disabled.
+TEMPERATURE="${TEMPERATURE:-0.6}"
+TOP_P="${TOP_P:-0.95}"
+REPETITION_PENALTY="${REPETITION_PENALTY:-1.0}"
 ROLLOUT_N="${ROLLOUT_N:-8}"      # rollouts per prompt; shrink for fast smoke tests
 N_STEPS="${N_STEPS:-}"           # if set, caps total_training_steps (smoke tests)
 LOG_VAL_GENERATIONS="${LOG_VAL_GENERATIONS:-30}"
@@ -150,8 +156,9 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.gpu_memory_utilization=${GPU_MEM_UTIL} \
     actor_rollout_ref.rollout.max_model_len=20480 \
     actor_rollout_ref.rollout.enforce_eager=${ENFORCE_EAGER} \
-    actor_rollout_ref.rollout.temperature=0.6 \
-    actor_rollout_ref.rollout.top_p=0.95 \
+    actor_rollout_ref.rollout.temperature=${TEMPERATURE} \
+    actor_rollout_ref.rollout.top_p=${TOP_P} \
+    actor_rollout_ref.rollout.repetition_penalty=${REPETITION_PENALTY} \
     actor_rollout_ref.rollout.n=${ROLLOUT_N} \
     actor_rollout_ref.rollout.calculate_log_probs=True \
     actor_rollout_ref.rollout.load_format=safetensors \

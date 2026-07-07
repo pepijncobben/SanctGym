@@ -570,6 +570,35 @@ class RayPPOTrainer:
         teacher_attention_mask = torch.cat([teacher_prompt["attention_mask"].to(device), response_mask], dim=1)
         teacher_position_ids = compute_position_id_with_mask(teacher_attention_mask)
 
+        # Dump a few decoded teacher contexts so the feedback log can be eyeballed for correctness.
+        # The teacher prompt half (before the response) is what carries the post-game feedback `f`;
+        # writing it to a per-step JSONL lets you verify `f` is being built and inserted right.
+        rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
+        if rollout_data_dir:
+            try:
+                n_dump = min(4, batch_size)
+                teacher_prompt_texts = self.tokenizer.batch_decode(
+                    teacher_prompt["input_ids"][:n_dump], skip_special_tokens=True
+                )
+                dump_dir = os.path.join(rollout_data_dir, "teacher_contexts")
+                os.makedirs(dump_dir, exist_ok=True)
+                with open(os.path.join(dump_dir, f"{self.global_steps}.jsonl"), "w") as f:
+                    for i in range(n_dump):
+                        f.write(
+                            json.dumps(
+                                {
+                                    "step": self.global_steps,
+                                    "idx": i,
+                                    "teacher_prompt_with_feedback": teacher_prompt_texts[i],
+                                    "n_unmasked_tokens": int(self_distillation_mask[i].sum().item()),
+                                },
+                                ensure_ascii=False,
+                            )
+                            + "\n"
+                        )
+            except Exception as e:  # never let logging break training
+                print(f"[itpd_sdpo] failed to dump teacher contexts: {e}")
+
         metrics = {
             "self_distillation/masked_token_fraction": 1.0
             - (self_distillation_mask.sum() / response_mask.sum().clamp(min=1.0)).item(),
