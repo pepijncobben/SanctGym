@@ -54,6 +54,13 @@ ENFORCE_EAGER="${ENFORCE_EAGER:-False}"
 # there. Set LORA_RANK=32 for LoRA on dense models like Qwen3-4B if you want it.
 LORA_RANK="${LORA_RANK:-0}"
 LORA_ALPHA="${LORA_ALPHA:-64}"
+# Memory: full fine-tuning (LORA_RANK=0) + SDPO's colocated teacher + full-vocab teacher
+# logits is memory-hungry. Set PARAM_OFFLOAD/OPTIMIZER_OFFLOAD=True to offload params/optimizer
+# to CPU RAM (slower, but avoids CUDA OOM on the teacher forward pass). GPU_MEM_UTIL lowers
+# vLLM's share to free GPU memory for training.
+PARAM_OFFLOAD="${PARAM_OFFLOAD:-False}"
+OPTIMIZER_OFFLOAD="${OPTIMIZER_OFFLOAD:-False}"
+GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.7}"
 # ---------------------------------------------------------------------------
 
 # Auto-generate dataset (4 opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats)
@@ -127,11 +134,11 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.self_distillation.is_clip=2.0 \
     actor_rollout_ref.actor.self_distillation.masked_opening_rounds=2 \
     actor_rollout_ref.actor.fsdp_config.model_dtype=bf16 \
-    actor_rollout_ref.actor.fsdp_config.param_offload=False \
-    actor_rollout_ref.actor.fsdp_config.optimizer_offload=False \
+    actor_rollout_ref.actor.fsdp_config.param_offload=${PARAM_OFFLOAD} \
+    actor_rollout_ref.actor.fsdp_config.optimizer_offload=${OPTIMIZER_OFFLOAD} \
     actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.tensor_model_parallel_size=${TP_SIZE} \
-    actor_rollout_ref.rollout.gpu_memory_utilization=0.7 \
+    actor_rollout_ref.rollout.gpu_memory_utilization=${GPU_MEM_UTIL} \
     actor_rollout_ref.rollout.max_model_len=20480 \
     actor_rollout_ref.rollout.enforce_eager=${ENFORCE_EAGER} \
     actor_rollout_ref.rollout.temperature=0.6 \
@@ -149,7 +156,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.agent.default_agent_loop=tool_agent \
     actor_rollout_ref.ref.strategy=fsdp2 \
     actor_rollout_ref.ref.fsdp_config.model_dtype=bf16 \
-    actor_rollout_ref.ref.fsdp_config.param_offload=False \
+    actor_rollout_ref.ref.fsdp_config.param_offload=${PARAM_OFFLOAD} \
     actor_rollout_ref.ref.log_prob_use_dynamic_bsz=True \
     trainer.use_legacy_worker_impl=enable \
     trainer.critic_warmup=0 \
