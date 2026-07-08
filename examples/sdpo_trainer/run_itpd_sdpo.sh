@@ -54,6 +54,12 @@ ROWS_PER_OPPONENT_VAL="${ROWS_PER_OPPONENT_VAL:-40}"
 # Max tokens generated per assistant turn. The dominant rollout cost is long chain-of-thought
 # per move; lowering this (e.g. 1024) hard-caps reasoning length for a much faster smoke test.
 MAX_RESPONSE_LENGTH="${MAX_RESPONSE_LENGTH:-20480}"
+# Thinking mode. With ENABLE_THINKING=True the model emits a <think> block before its move —
+# but Qwen3-4B rambles/loops for thousands of tokens and gets truncated before emitting a move
+# (unparseable). ENABLE_THINKING=False (no-think) makes it output the move directly: clean parse,
+# short responses, no truncation. This is what the itall144 experiments use. STRONGLY recommended
+# False for this task; pair with a modest MAX_RESPONSE_LENGTH (e.g. 2048).
+ENABLE_THINKING="${ENABLE_THINKING:-True}"
 # vLLM CUDA-graph capture crashes during warmup for Qwen3.5's hybrid/multimodal LoRA path;
 # set ENFORCE_EAGER=True to skip cudagraph capture (slower rollout, but works). Needed for
 # Qwen3.5-4B; leave false for dense models like Qwen3-4B.
@@ -140,6 +146,7 @@ python3 -m verl.trainer.main_ppo \
     data.filter_overlong_prompts=True \
     data.truncation='right' \
     data.shuffle=True \
+    +data.apply_chat_template_kwargs.enable_thinking=${ENABLE_THINKING} \
     actor_rollout_ref.model.path="${MODEL_PATH}" \
     actor_rollout_ref.model.use_remove_padding=${USE_REMOVE_PADDING} \
     actor_rollout_ref.model.enable_gradient_checkpointing=${GRADIENT_CHECKPOINTING} \
