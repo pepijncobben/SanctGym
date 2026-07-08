@@ -157,6 +157,11 @@ self_distillation:
   # verl.utils.reward_score.itpd_sdpo_feedback.MASKED_OPENING_ROUNDS.
   masked_opening_rounds: 2
 
+  # ItPdSdpo-specific: if true, append a plain-words description of the opponent's realized
+  # response pattern to the post-game feedback log (Tier-2 teaching signal). If false, Tier-1
+  # diagnostic payoff table only. See itpd_sdpo_feedback.format_feedback_log.
+  feedback_tier2: true
+
 # Constant C in Dual-clip PPO; clips when advantage < 0 and ratio > C
 clip_ratio_c: 3.0
 

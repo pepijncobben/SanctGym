@@ -529,6 +529,7 @@ class RayPPOTrainer:
         # Per-token round mask: mask the first masked_opening_rounds agent-turn runs of each
         # episode's response. Shape (batch, response_len), multiplied into the loss's response mask.
         masked_opening_rounds = self_distillation_cfg.get("masked_opening_rounds", 2)
+        feedback_tier2 = self_distillation_cfg.get("feedback_tier2", True)
         token_mask_rows = [
             sdpo_token_mask_from_response_mask(response_mask[i], masked_opening_rounds)
             for i in range(batch_size)
@@ -548,7 +549,7 @@ class RayPPOTrainer:
                 # ItPdSdpoInteraction surfaces both sides (agent_moves, opponent_moves) plus payoffs.
                 agent_i = agent_moves_arr[i] if agent_moves_arr is not None else [None] * len(opponent_moves)
                 history = list(zip(list(agent_i), list(opponent_moves)))
-                feedback = format_feedback_log(history, list(payoff_history))
+                feedback = format_feedback_log(history, list(payoff_history), tier2=feedback_tier2)
                 reprompt_text = f"{prompt_texts[i]}\n\n{feedback}"
             return system_messages + [{"role": "user", "content": reprompt_text}]
 

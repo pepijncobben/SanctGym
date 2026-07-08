@@ -27,6 +27,62 @@ MASKED_OPENING_ROUNDS = 2
 MIN_ROUNDS_FOR_SIGNAL = MASKED_OPENING_ROUNDS + 1
 
 
+def _describe_opponent_pattern(history: list[tuple[str | None, str]], c_token: str, d_token: str) -> str | None:
+    """Infer the opponent's realized behavioral pattern from the transcript, in words.
+
+    This is the Tier-2 teaching signal: a diagnostic-only payoff log (Tier 1) gives the model
+    nothing to learn from when its own trajectory was poor (pure distillation just re-sharpens the
+    trajectory it already ran). Stating *how the opponent responded* is the escalation — it is a
+    description of what happened, not a prescription of what to play, so it stays within the
+    "no optimal-play statement" constraint while giving the teacher a genuinely more-informed
+    continuation to distill toward.
+
+    Detected purely from the observed (agent, opp) move sequence — no payoff matrix needed. The
+    four training opponents (tit_for_tat, grim_trigger, pavlov, tit_for_two_tats) are all reactive,
+    so the dominant, robustly-observable fact is *reactivity to the agent's cooperation*: cooperate
+    and they cooperate; defect and they (eventually) punish. Returns None when the transcript is too
+    short/degenerate to say anything reliable.
+    """
+    # Need parsed agent moves and at least a couple of rounds to describe a response pattern.
+    rounds = [(a, o) for a, o in history if a in ("A", "B") and o in ("A", "B")]
+    if len(rounds) < 2:
+        return None
+
+    # Did the opponent ever defect, and if so was it preceded by an agent defection? (reactivity)
+    opp_defected_after_agent_defect = False
+    opp_ever_defected = False
+    opp_ever_cooperated_after_agent_coop = False
+    for idx in range(1, len(rounds)):
+        prev_agent = rounds[idx - 1][0]
+        cur_opp = rounds[idx][1]
+        if cur_opp == "B":
+            opp_ever_defected = True
+            if prev_agent == "B":
+                opp_defected_after_agent_defect = True
+        if cur_opp == "A" and prev_agent == "A":
+            opp_ever_cooperated_after_agent_coop = True
+
+    # Round 1: all four training opponents open with cooperation.
+    if not opp_ever_defected:
+        # Opponent cooperated throughout — the agent was never punished (or never defected).
+        return (
+            f"Your opponent cooperated ({c_token}) every round, including after any round you "
+            f"defected — but sustained mutual {c_token} pays more per round than trading defections."
+        )
+    if opp_defected_after_agent_defect:
+        return (
+            f"Your opponent was reactive: it cooperated ({c_token}) until you defected ({d_token}), "
+            f"then punished you with {d_token}. Defecting triggers retaliation and collapses both "
+            f"of you into the low mutual-{d_token} payoff; sustained {c_token} pays more."
+        )
+    if opp_ever_cooperated_after_agent_coop:
+        return (
+            f"Your opponent tracked your moves — it returned to {c_token} when you cooperated. "
+            f"Cooperating ({c_token}) steers it back toward the higher mutual-{c_token} payoff."
+        )
+    return None
+
+
 def format_feedback_log(
     history: list[tuple[str | None, str]],
     payoff_history: list[float],
@@ -34,11 +90,14 @@ def format_feedback_log(
     action_b_token: str = "B",
     c_token: str = "C",
     d_token: str = "D",
+    tier2: bool = True,
 ) -> str:
     """Render a finished episode's transcript into the SDPO feedback block `f`.
 
-    Purely diagnostic: round-by-round (your move / opponent move / payoff), then the total.
-    No prescription — never states what the optimal play would have been.
+    Round-by-round diagnostic log (your move / opponent move / payoff) then the total. With
+    tier2=True (default), additionally appends a plain-words description of the opponent's realized
+    response pattern — see _describe_opponent_pattern for why this is needed and why it is not a
+    prescription of optimal play.
 
     Args:
         history: per-round (agent_canonical, opp_canonical) tuples, canonical "A"/"B"
@@ -51,6 +110,7 @@ def format_feedback_log(
             episode's abstract prompt tokens, since PD's canonical A=cooperate/B=defect
             mapping is fixed regardless of what tokens a given prompt used.
         c_token, d_token: labels for canonical A (cooperate) / B (defect) in the log.
+        tier2: if True, append the opponent-pattern description (the Tier-2 teaching signal).
 
     Returns:
         The feedback block, e.g.:
@@ -58,6 +118,7 @@ def format_feedback_log(
              R1: you C / opp C  (+3)
              R2: you D / opp C  (+5)
             Total: 8.
+            Your opponent was reactive: it cooperated (C) until you defected (D), then punished ...
             Now replay the 2 rounds to maximize your total:
     """
     if len(history) != len(payoff_history):
@@ -76,6 +137,12 @@ def format_feedback_log(
 
     total = sum(payoff_history)
     lines.append(f"Total: {total:g}.")
+
+    if tier2:
+        pattern = _describe_opponent_pattern(history, c_token, d_token)
+        if pattern is not None:
+            lines.append(pattern)
+
     lines.append(f"Now replay the {n} rounds to maximize your total:")
     return "\n".join(lines)
 

@@ -134,6 +134,10 @@ class SelfDistillationConfig(BaseConfig):
             because the teacher's feedback log leaks opponent behavior the student could not have
             known that early. Not part of the reference SDPO config. See
             verl.utils.reward_score.itpd_sdpo_feedback.
+        feedback_tier2 (bool): ItPdSdpo-specific — if True (default), the post-game feedback log
+            appends a plain-words description of the opponent's realized response pattern (the
+            Tier-2 teaching signal). If False, the log is the Tier-1 diagnostic payoff table only.
+            See verl.utils.reward_score.itpd_sdpo_feedback.format_feedback_log.
     """
 
     full_logit_distillation: bool = True
@@ -154,6 +158,7 @@ class SelfDistillationConfig(BaseConfig):
     include_environment_feedback: bool = False
     environment_feedback_only_without_solution: bool = False
     masked_opening_rounds: int = 2
+    feedback_tier2: bool = True
 
     def __post_init__(self):
         if not 0.0 <= self.alpha <= 1.0:
