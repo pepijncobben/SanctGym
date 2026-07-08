@@ -82,6 +82,13 @@ GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.7}"
 # sequence (prompt+response); for long-episode real runs it needs to be large (~28672), so
 # real runs need more GPUs or must accept the memory cost.
 MAX_TOKEN_LEN_PER_GPU="${MAX_TOKEN_LEN_PER_GPU:-28672}"
+# SDPO distillation flavor. full_logit_distillation=True materializes the full-vocab teacher
+# logits (dense JSD signal, ALPHA=0.5) — but that tensor is the OOM culprit on long episodes.
+# Set FULL_LOGIT_DISTILLATION=False for the token-level reverse-KL path (no full-vocab tensor,
+# far less memory); that path REQUIRES ALPHA=1.0 (asserted in core_algos). So to go light on
+# memory: FULL_LOGIT_DISTILLATION=False ALPHA=1.0.
+FULL_LOGIT_DISTILLATION="${FULL_LOGIT_DISTILLATION:-True}"
+ALPHA="${ALPHA:-0.5}"
 # ---------------------------------------------------------------------------
 
 # Auto-generate dataset (4 opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats)
@@ -147,9 +154,9 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.ppo_max_token_len_per_gpu=${MAX_TOKEN_LEN_PER_GPU} \
     actor_rollout_ref.ref.log_prob_max_token_len_per_gpu=${MAX_TOKEN_LEN_PER_GPU} \
     actor_rollout_ref.actor.policy_loss.loss_mode=sdpo \
-    actor_rollout_ref.actor.self_distillation.full_logit_distillation=True \
+    actor_rollout_ref.actor.self_distillation.full_logit_distillation=${FULL_LOGIT_DISTILLATION} \
     actor_rollout_ref.actor.self_distillation.distillation_topk=100 \
-    actor_rollout_ref.actor.self_distillation.alpha=0.5 \
+    actor_rollout_ref.actor.self_distillation.alpha=${ALPHA} \
     actor_rollout_ref.actor.self_distillation.teacher_regularization=ema \
     actor_rollout_ref.actor.self_distillation.teacher_update_rate=0.05 \
     actor_rollout_ref.actor.self_distillation.is_clip=2.0 \
