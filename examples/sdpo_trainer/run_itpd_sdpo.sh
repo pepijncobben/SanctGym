@@ -48,6 +48,11 @@ SAVE_FREQ="${SAVE_FREQ:-50}"
 TEST_FREQ="${TEST_FREQ:-10}"
 # Episode-length / dataset knobs (shrink episodes for faster smoke rollout)
 DELTA="${DELTA:-0.8}"            # per-round continuation probability (lower = shorter episodes)
+# Opening rounds masked out of the SDPO loss (opponent not yet behaviorally identifiable). Higher
+# = safer (less hindsight leak) but fewer episodes contribute (short episodes become fully masked).
+# 1 roughly doubles usable episodes vs 2, at a small purity cost. Lower this if
+# self_distillation/fully_masked_episode_fraction is high and sdpo_eligible is low.
+MASKED_OPENING_ROUNDS="${MASKED_OPENING_ROUNDS:-2}"
 MAX_ROUNDS="${MAX_ROUNDS:-20}"   # hard cap on rounds per episode
 ROWS_PER_OPPONENT_TRAIN="${ROWS_PER_OPPONENT_TRAIN:-200}"
 ROWS_PER_OPPONENT_VAL="${ROWS_PER_OPPONENT_VAL:-40}"
@@ -125,7 +130,7 @@ enable_thinking=${ENABLE_THINKING} | temp=${TEMPERATURE} top_p=${TOP_P} rep_pena
 max_response_len=${MAX_RESPONSE_LENGTH} max_token_len_per_gpu=${MAX_TOKEN_LEN_PER_GPU} | \
 full_logit_distill=${FULL_LOGIT_DISTILLATION} alpha=${ALPHA} | \
 train_batch=${TRAIN_BATCH_SIZE} rollout_n=${ROLLOUT_N} n_steps=${N_STEPS:-full-epoch} | \
-delta=${DELTA} max_rounds=${MAX_ROUNDS} rows/opp=${ROWS_PER_OPPONENT_TRAIN} | \
+delta=${DELTA} max_rounds=${MAX_ROUNDS} mask_rounds=${MASKED_OPENING_ROUNDS} rows/opp=${ROWS_PER_OPPONENT_TRAIN} | \
 enforce_eager=${ENFORCE_EAGER} remove_padding=${USE_REMOVE_PADDING} grad_ckpt=${GRADIENT_CHECKPOINTING} | \
 param_offload=${PARAM_OFFLOAD} optim_offload=${OPTIMIZER_OFFLOAD} gpu_mem_util=${GPU_MEM_UTIL}
 [DESC] SDPO on iterated PD. Opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats. Single-rollout self-refinement: per-episode post-game feedback log, teacher-forced distillation over the same tokens, opening rounds 1-2 masked. Watch: critic/score/mean, self_distillation/{masked_token_fraction,fully_masked_episode_fraction}, val-aux/itpd_sdpo/{parsed,sdpo_eligible}, actor/grad_norm."
@@ -175,7 +180,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.self_distillation.teacher_regularization=ema \
     actor_rollout_ref.actor.self_distillation.teacher_update_rate=0.05 \
     actor_rollout_ref.actor.self_distillation.is_clip=2.0 \
-    actor_rollout_ref.actor.self_distillation.masked_opening_rounds=2 \
+    actor_rollout_ref.actor.self_distillation.masked_opening_rounds=${MASKED_OPENING_ROUNDS} \
     actor_rollout_ref.actor.fsdp_config.model_dtype=bf16 \
     actor_rollout_ref.actor.fsdp_config.param_offload=${PARAM_OFFLOAD} \
     actor_rollout_ref.actor.fsdp_config.optimizer_offload=${OPTIMIZER_OFFLOAD} \
