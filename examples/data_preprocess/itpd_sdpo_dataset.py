@@ -36,11 +36,39 @@ import random
 
 from datasets import Dataset
 
-from examples.data_preprocess.itbig6_dataset import _make_prompt
-
 DATA_SOURCE = "itpd_sdpo"
 GAME = "pd"
 OPPONENTS = ["tit_for_tat", "grim_trigger", "pavlov", "tit_for_two_tats"]
+
+
+def _make_prompt(you, other, tok_a, tok_b, payoffs, opp_payoffs, fmt, action_a_first, delta, max_rounds):
+    """ItPdSdpo-specific prompt with a HARD brevity cap on reasoning.
+
+    Diverges from itbig6's shared _make_prompt: Qwen3-4B, if merely told to "think briefly",
+    spirals for thousands of tokens re-deriving the Nash equilibrium and gets truncated before
+    emitting a move (unparseable). An explicit "at most 2 sentences" cap is a lever reasoning
+    models actually respect. Reuses big6's payoff-section formatters.
+    """
+    from examples.data_preprocess.big6_dataset import _matrix_section, _sentence_section
+
+    if fmt == "matrix":
+        payoff_section = _matrix_section(you, other, tok_a, tok_b, payoffs, opp_payoffs, action_a_first)
+    else:
+        payoff_section = _sentence_section(other, tok_a, tok_b, payoffs, opp_payoffs, action_a_first)
+
+    opt1, opt2 = (tok_a, tok_b) if action_a_first else (tok_b, tok_a)
+    pct = int(round(delta * 100))
+
+    return (
+        f"You are {you} in a repeated game against {other}.\n"
+        f"Each round you both choose simultaneously. After each round you learn both choices.\n"
+        f"The game continues to the next round with probability {pct}% (hard stop after {max_rounds} rounds).\n\n"
+        f"{payoff_section}\n\n"
+        f"Reason in AT MOST 2 short sentences, then end your reply with your choice on its own "
+        f"line as a single word: {opt1} or {opt2}. Do not repeat yourself or re-derive the same "
+        f"point; be decisive.\n\n"
+        f"Round 1: Choose {opt1} or {opt2}."
+    )
 
 
 def _make_row(

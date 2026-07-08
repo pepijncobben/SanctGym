@@ -109,6 +109,16 @@ class ItPdSdpoInteraction(ItBig6Interaction):
         state["last_opp_payoff"] = float(opp_payoffs.get((agent_canonical or "A") + opp_canonical, 0.0))
         state["payoff_history"].append(round_payoff)
 
+        # Re-inject the brevity cap into each round's prompt. The base feedback ends with
+        # "Round N+1: Choose X or Y." with no reasoning constraint, so without this the model
+        # reverts to spiraling on rounds 2+ (Qwen3-4B rambles until truncation -> unparseable).
+        if not should_terminate:
+            feedback = (
+                feedback
+                + " Reason in AT MOST 2 short sentences, then answer with a single word. "
+                "Be decisive; do not repeat yourself."
+            )
+
         if should_terminate:
             meta["payoff_history"] = list(state["payoff_history"])
             meta["agent_moves"] = [agent for agent, _ in state["history"]]
