@@ -570,34 +570,47 @@ class RayPPOTrainer:
         teacher_attention_mask = torch.cat([teacher_prompt["attention_mask"].to(device), response_mask], dim=1)
         teacher_position_ids = compute_position_id_with_mask(teacher_attention_mask)
 
-        # Dump a few decoded teacher contexts so the feedback log can be eyeballed for correctness.
-        # The teacher prompt half (before the response) is what carries the post-game feedback `f`;
-        # writing it to a per-step JSONL lets you verify `f` is being built and inserted right.
-        rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
-        if rollout_data_dir:
-            try:
-                n_dump = min(4, batch_size)
-                teacher_prompt_texts = self.tokenizer.batch_decode(
-                    teacher_prompt["input_ids"][:n_dump], skip_special_tokens=True
-                )
+        # Surface a few decoded teacher contexts so the feedback log can be eyeballed for
+        # correctness. The teacher prompt half (before the response) is what carries the post-game
+        # feedback `f`. We both write a per-step JSONL (complete text, cat-able on the pod) and log
+        # a W&B table (convenient to browse in the dashboard; W&B truncates very long cells).
+        try:
+            n_dump = min(4, batch_size)
+            teacher_prompt_texts = self.tokenizer.batch_decode(
+                teacher_prompt["input_ids"][:n_dump], skip_special_tokens=True
+            )
+            rows = [
+                {
+                    "step": self.global_steps,
+                    "idx": i,
+                    "teacher_prompt_with_feedback": teacher_prompt_texts[i],
+                    "n_unmasked_tokens": int(self_distillation_mask[i].sum().item()),
+                }
+                for i in range(n_dump)
+            ]
+
+            rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
+            if rollout_data_dir:
                 dump_dir = os.path.join(rollout_data_dir, "teacher_contexts")
                 os.makedirs(dump_dir, exist_ok=True)
                 with open(os.path.join(dump_dir, f"{self.global_steps}.jsonl"), "w") as f:
-                    for i in range(n_dump):
-                        f.write(
-                            json.dumps(
-                                {
-                                    "step": self.global_steps,
-                                    "idx": i,
-                                    "teacher_prompt_with_feedback": teacher_prompt_texts[i],
-                                    "n_unmasked_tokens": int(self_distillation_mask[i].sum().item()),
-                                },
-                                ensure_ascii=False,
-                            )
-                            + "\n"
-                        )
-            except Exception as e:  # never let logging break training
-                print(f"[itpd_sdpo] failed to dump teacher contexts: {e}")
+                    for row in rows:
+                        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+            if "wandb" in self.config.trainer.logger:
+                import wandb
+
+                columns = ["step", "idx", "teacher_prompt_with_feedback", "n_unmasked_tokens"]
+                # Rebuild the table each call, carrying prior rows (wandb append workaround, same
+                # pattern as ValidationGenerationsLogger).
+                prior = self._sdpo_teacher_table.data if hasattr(self, "_sdpo_teacher_table") else []
+                table = wandb.Table(columns=columns, data=prior)
+                for row in rows:
+                    table.add_data(row["step"], row["idx"], row["teacher_prompt_with_feedback"], row["n_unmasked_tokens"])
+                self._sdpo_teacher_table = table
+                wandb.log({"self_distillation/teacher_contexts": table}, step=self.global_steps)
+        except Exception as e:  # never let logging break training
+            print(f"[itpd_sdpo] failed to log teacher contexts: {e}")
 
         metrics = {
             "self_distillation/masked_token_fraction": 1.0
