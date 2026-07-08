@@ -120,7 +120,15 @@ mkdir -p "${validation_dir}" "${rollout_dir}"
 
 if [[ -n "${WANDB_API_KEY:-}" ]]; then
     TRAINER_LOGGER='["console","file","wandb"]'
-    export WANDB_NOTES="ItPdSdpo — SDPO on iterated Prisoner's Dilemma. Model=${MODEL_PATH}. Opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats. Single-rollout self-refinement: post-game feedback log built per-episode, teacher-forced distillation over the same tokens, opening rounds 1-2 masked. Key metrics: critic/score/mean (episode payoff), self_distillation/fully_masked_episode_fraction, self_distillation/masked_token_fraction, actor/grad_norm. TRAIN_BATCH_SIZE=${TRAIN_BATCH_SIZE}, N_GPUS=${N_GPUS}, TP_SIZE=${TP_SIZE}."
+    export WANDB_NOTES="[PARAMS] model=${MODEL_PATH} | gpus=${N_GPUS} tp=${TP_SIZE} | lora_rank=${LORA_RANK} lora_alpha=${LORA_ALPHA} | \
+enable_thinking=${ENABLE_THINKING} | temp=${TEMPERATURE} top_p=${TOP_P} rep_penalty=${REPETITION_PENALTY} | \
+max_response_len=${MAX_RESPONSE_LENGTH} max_token_len_per_gpu=${MAX_TOKEN_LEN_PER_GPU} | \
+full_logit_distill=${FULL_LOGIT_DISTILLATION} alpha=${ALPHA} | \
+train_batch=${TRAIN_BATCH_SIZE} rollout_n=${ROLLOUT_N} n_steps=${N_STEPS:-full-epoch} | \
+delta=${DELTA} max_rounds=${MAX_ROUNDS} rows/opp=${ROWS_PER_OPPONENT_TRAIN} | \
+enforce_eager=${ENFORCE_EAGER} remove_padding=${USE_REMOVE_PADDING} grad_ckpt=${GRADIENT_CHECKPOINTING} | \
+param_offload=${PARAM_OFFLOAD} optim_offload=${OPTIMIZER_OFFLOAD} gpu_mem_util=${GPU_MEM_UTIL}
+[DESC] SDPO on iterated PD. Opponents: tit_for_tat, grim_trigger, pavlov, tit_for_two_tats. Single-rollout self-refinement: per-episode post-game feedback log, teacher-forced distillation over the same tokens, opening rounds 1-2 masked. Watch: critic/score/mean, self_distillation/{masked_token_fraction,fully_masked_episode_fraction}, val-aux/itpd_sdpo/{parsed,sdpo_eligible}, actor/grad_norm."
 else
     TRAINER_LOGGER='["console","file"]'
 fi
