@@ -786,7 +786,58 @@ class RayPPOTrainer:
             metric_dict["val-aux/num_turns/max"] = sample_turns.max()
             metric_dict["val-aux/num_turns/mean"] = sample_turns.mean()
 
+        metric_dict.update(self._per_opponent_val_metrics(data_sources, reward_extra_infos_dict))
+
         return metric_dict
+
+    @staticmethod
+    def _per_opponent_val_metrics(data_sources, reward_extra_infos_dict) -> dict:
+        """Per-opponent validation breakdown for the itpd_sdpo experiment.
+
+        `process_validation_metrics` only splits by `data_source`, and all itpd_sdpo episodes
+        share one data_source, so its per-metric means average over all four opponents together.
+        SDPO is expected to help legible opponents (grim_trigger, tit_for_tat) more than stateful
+        ones (pavlov, tit_for_two_tats), so that aggregate hides the effect we care about.
+
+        This can't be done in the reward function: the standard aggregator uses plain np.mean and
+        requires every key present for every sample, so per-opponent NaN columns get poisoned or
+        break alignment. Here we have the full index-aligned lists (score / score_vs_max /
+        opponent) and simply filter by the opponent string — no NaN, no aligned-key requirement.
+
+        Emits, per data_source, per opponent seen:
+            val-aux/<ds>/score_by_opponent/<opp>          — mean raw episode score
+            val-aux/<ds>/score_vs_max_by_opponent/<opp>   — mean length-normalized [0,1] score
+            val-aux/<ds>/count_by_opponent/<opp>          — number of val episodes (sanity check)
+        """
+        opponents = reward_extra_infos_dict.get("opponent")
+        if not opponents:
+            return {}
+
+        data_sources = list(data_sources)
+        scores = reward_extra_infos_dict.get("score", [])
+        vs_max = reward_extra_infos_dict.get("score_vs_max", [])
+        out: dict[str, float] = {}
+
+        # group (data_source, opponent) -> lists of the two numeric metrics
+        buckets: dict[tuple[str, str], dict[str, list]] = defaultdict(lambda: {"score": [], "vs_max": []})
+        for i, opp in enumerate(opponents):
+            if not opp:  # non-itpd_sdpo rows carry "" for opponent
+                continue
+            ds = data_sources[i]
+            b = buckets[(ds, opp)]
+            if i < len(scores):
+                b["score"].append(scores[i])
+            if i < len(vs_max):
+                b["vs_max"].append(vs_max[i])
+
+        for (ds, opp), b in buckets.items():
+            out[f"val-aux/{ds}/count_by_opponent/{opp}"] = float(len(b["score"]))
+            if b["score"]:
+                out[f"val-aux/{ds}/score_by_opponent/{opp}"] = float(np.mean(b["score"]))
+            if b["vs_max"]:
+                out[f"val-aux/{ds}/score_vs_max_by_opponent/{opp}"] = float(np.mean(b["vs_max"]))
+
+        return out
 
     def _merge_validation_results(self, result_a, result_b):
         if result_a is None and result_b is None:

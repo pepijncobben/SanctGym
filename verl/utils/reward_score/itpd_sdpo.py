@@ -25,34 +25,35 @@ def compute_score(
     """
     Score an ItPdSdpo episode by summing per-round payoffs stored in extra_info.
 
-    Args:
-        solution_str:  The model's final raw output (last assistant message).
-        ground_truth:  Unused (no pre-sampled opponent action in iterated games).
-        extra_info:    Dict from the dataset row, with turn_scores merged in by
-                       the experimental reward loop's naive.py before this call.
+    `score_vs_max` normalizes for a real comparability problem: different payoff-matrix variants
+    have very different achievable maxima, so a raw mean across games conflates "played well"
+    with "drew a high-ceiling game". Normalizing by the best single-round payoff gives a ~[0,1]
+    value comparable across variants.
 
-    Returns:
-        dict with keys:
-          score              (float): total payoff across all rounds.
-          n_rounds           (int):   number of rounds played.
-          mean_payoff        (float): score / n_rounds, or 0.0 if no rounds.
-          parsed             (bool):  True if at least one round was scored.
-          game               (str):   game identifier ("pd").
-          opponent           (str):   opponent strategy name.
-          sdpo_eligible      (bool):  True if n_rounds >= MIN_ROUNDS_FOR_SIGNAL, i.e. this
-                                       episode has at least one round unmasked from the SDPO
-                                       loss. False doesn't mean an error — short episodes are
-                                       expected and simply contribute nothing to SDPO.
+    Per-opponent breakdown (SDPO helps more vs legible opponents like grim_trigger/tit_for_tat
+    than stateful pavlov/tit_for_two_tats) is done in ray_trainer._validate (custom aggregation),
+    not here — the validation aggregator uses plain np.mean and requires every key present for
+    every sample, so per-opponent NaN columns can't be emitted from the reward. The `opponent`
+    string below is what that aggregation keys on.
     """
     extra_info = extra_info or {}
     turn_scores: list = extra_info.get("turn_scores") or []
     n = len(turn_scores)
     total = float(sum(turn_scores))
+    mean_payoff = total / n if n else 0.0
+
+    # Normalizer: the best payoff any single round can yield for this matrix (the temptation
+    # payoff). score_vs_max = fraction of that per-round ceiling the agent averaged. Comparable
+    # across payoff-matrix variants. 0.0 if payoffs unavailable.
+    payoffs = extra_info.get("payoffs") or {}
+    best_round = max(payoffs.values()) if payoffs else 0.0
+    score_vs_max = (mean_payoff / best_round) if best_round > 0 else 0.0
 
     return {
         "score": total,
         "n_rounds": n,
-        "mean_payoff": total / n if n else 0.0,
+        "mean_payoff": mean_payoff,
+        "score_vs_max": score_vs_max,
         "parsed": n > 0,
         "context_exceeded": float(extra_info.get("context_length_exceeded", False)),
         "game": extra_info.get("game", ""),
